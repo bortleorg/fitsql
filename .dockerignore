@@ -8,6 +8,7 @@ backend/*.db-shm
 backend/thumbnails/*.jpg
 backend/*.db
 backend/astap_db/
+backend/seiza_db/
 backend/data/
 
 # Node

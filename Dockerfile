@@ -51,6 +51,7 @@ ENV PYTHONUNBUFFERED=1 \
     STATIC_DIR=/app/static \
     ASTAP_PATH=/usr/local/bin/astap \
     ASTAP_DB_DIR=/config/astap_db \
+    SEIZA_DIR=/config/seiza_db \
     # Pin math-library threading so each job uses ONE core. Parallelism is then
     # controlled by WORKER_CONCURRENCY × worker replicas — predictable, doesn't
     # fan numpy/OpenBLAS across every core and swamp the NAS.

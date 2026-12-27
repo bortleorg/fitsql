@@ -119,6 +119,7 @@ def on_startup():
     THUMBNAILS_DIR.mkdir(parents=True, exist_ok=True)
     config.PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
     config.ASTAP_DB_DIR.mkdir(parents=True, exist_ok=True)
+    config.SEIZA_DIR.mkdir(parents=True, exist_ok=True)
     create_tables()
     _migrate_imagetyp()
     _seed_from_env()
@@ -397,10 +398,7 @@ def trigger_reanalyze(only_missing: bool = Query(True)):
 @app.post("/api/platesolve")
 def trigger_platesolve(only_unsolved: bool = Query(True), db: Session = Depends(get_db)):
     _require_queue()
-    status = _astap_status(db)
-    if not status["available"]:
-        raise HTTPException(status_code=400,
-                            detail="ASTAP not ready — set the binary path and download a star database first.")
+    _require_solver(db)
     jobqueue.enqueue_one({"op": "solve_all", "only_unsolved": only_unsolved})
     return {"queued": True, "queue": jobqueue.status()}
 
@@ -615,12 +613,11 @@ def get_file(file_id: int, db: Session = Depends(get_db)):
 
 @app.post("/api/files/{file_id}/solve")
 def solve_one_file(file_id: int, db: Session = Depends(get_db)):
-    """Enqueue an ASTAP solve for a single file (from the detail popup)."""
+    """Enqueue a plate solve for a single file (from the detail popup)."""
     _require_queue()
     if not db.query(FitsFile.id).filter(FitsFile.id == file_id).first():
         raise HTTPException(status_code=404, detail="File not found")
-    if not _astap_status(db)["available"]:
-        raise HTTPException(status_code=400, detail="ASTAP not ready — set the binary path and a star database first.")
+    _require_solver(db)
     jobqueue.enqueue_one({"op": "solve", "id": file_id})
     return {"queued": True}
 
@@ -772,6 +769,33 @@ def _astap_status(db):
         "solver_found": solver.astap_available(path),
         "db_ready": ready,
     }
+
+
+def _solver_status(db):
+    import seiza_catalog
+    seiza, astap = seiza_catalog.status(config.SEIZA_DIR), _astap_status(db)
+    return {"available": seiza["available"] or astap["available"], "seiza": seiza, "astap": astap}
+
+
+def _require_solver(db):
+    if not _solver_status(db)["available"]:
+        raise HTTPException(status_code=400, detail="No plate solver is set up — download the seiza catalogs "
+                                                    "or set up ASTAP in Settings first.")
+
+
+@app.get("/api/config/solver")
+def read_solver(db: Session = Depends(get_db)):
+    return _solver_status(db)
+
+
+@app.get("/api/seiza/download/stream")
+def seiza_download_stream():
+    import seiza_catalog
+    return StreamingResponse(
+        (f"data: {json.dumps(event)}\n\n" for event in seiza_catalog.download_stream(config.SEIZA_DIR)),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/api/astap/databases")
@@ -1300,10 +1324,9 @@ def delete_query(qid: int, db: Session = Depends(get_db)):
 
 @app.post("/api/platesolve/selection")
 def platesolve_selection(body: QueryRequest, db: Session = Depends(get_db)):
-    """Enqueue ASTAP solves for every frame matching the current query."""
+    """Enqueue plate solves for every frame matching the current query."""
     _require_queue()
-    if not _astap_status(db)["available"]:
-        raise HTTPException(status_code=400, detail="ASTAP not ready — set the binary path and a star database first.")
+    _require_solver(db)
     candidates = _candidate_query(db, body).all()
     try:
         mask = _evaluate_candidates(candidates, body.expression)

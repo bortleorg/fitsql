@@ -1477,44 +1477,46 @@ def reanalyze_stream(db, only_missing: bool = True, site_default: Optional[dict]
     yield {"type": "done", "total": len(rows), "updated": updated, "errors": error_count}
 
 
-# Plate solving spawns ASTAP subprocesses — keep the pool small to avoid thrash.
+# Both plate solvers read the whole frame — keep the pool small to avoid thrash.
 SOLVE_WORKERS = max(1, min(4, MAX_WORKERS))
 
 
 def _solve_worker(astap_path, row, db_dir=None) -> dict:
     import solver
-    rid, path, ra, dec, naxis1, naxis2, pixscale, wcs_scale = row
+    import config
+    rid, path, ra, dec, naxis1, naxis2, pixscale, wcs_scale, exptime = row
     scale = wcs_scale or pixscale
     fov = (naxis2 * scale / 3600.0) if (naxis2 and scale) else None
-    res = solver.solve(astap_path, path, ra_deg=ra, dec_deg=dec, fov_deg=fov,
-                       naxis1=naxis1, naxis2=naxis2, db_dir=db_dir)
+    res = solver.solve_frame(path, astap_path=astap_path, astap_db_dir=db_dir,
+                             seiza_dir=config.SEIZA_DIR, ra_deg=ra, dec_deg=dec, fov_deg=fov,
+                             naxis1=naxis1, naxis2=naxis2, exptime=exptime)
     res["id"] = rid
     return res
 
 
 def platesolve_stream(db, astap_path, only_unsolved: bool = True):
     """
-    Solve un-solved Light frames with ASTAP, updating WCS columns in place.
+    Solve un-solved Light frames, updating WCS columns in place.
     Streams progress for SSE. Only touches frames missing a solution.
     """
     from sqlalchemy import or_
     import solver
+    import config
     from database import FitsFile
 
-    if not solver.astap_available(astap_path):
-        yield {"type": "error", "message": "ASTAP not configured. Set the astap.exe path in Settings."}
+    if not (solver.seiza_ready(config.SEIZA_DIR) or solver.astap_ready(astap_path, config.ASTAP_DB_DIR)):
+        yield {"type": "error", "message": "No plate solver is set up. Install one in Settings."}
         yield {"type": "done", "total": 0, "solved": 0, "failed": 0}
         return
 
     q = db.query(
         FitsFile.id, FitsFile.path, FitsFile.ra, FitsFile.dec,
-        FitsFile.naxis1, FitsFile.naxis2, FitsFile.pixel_scale, FitsFile.wcs_scale,
+        FitsFile.naxis1, FitsFile.naxis2, FitsFile.pixel_scale, FitsFile.wcs_scale, FitsFile.exptime,
     ).filter(FitsFile.imagetyp == "Light Frame")
     if only_unsolved:
         q = q.filter(or_(FitsFile.solved.is_(None), FitsFile.solved == 0))
     rows = q.all()
 
-    import config
     db_dir = str(config.ASTAP_DB_DIR)
 
     done = solved = failed = 0
@@ -1524,7 +1526,7 @@ def platesolve_stream(db, astap_path, only_unsolved: bool = True):
     with ThreadPoolExecutor(max_workers=SOLVE_WORKERS) as pool:
         futures = {
             pool.submit(_solve_worker, astap_path, (r.id, r.path, r.ra, r.dec,
-                        r.naxis1, r.naxis2, r.pixel_scale, r.wcs_scale), db_dir):
+                        r.naxis1, r.naxis2, r.pixel_scale, r.wcs_scale, r.exptime), db_dir):
             os.path.basename(r.path) for r in rows
         }
         for future in as_completed(futures):

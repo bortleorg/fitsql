@@ -5,7 +5,7 @@ x-app: &app
   # override: docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
   image: ${FITSQL_IMAGE:-ghcr.io/bortleorg/fitsql:latest}
   volumes:
-    # Persistent app state: SQLite DB, thumbnails, downloaded ASTAP star DB
+    # Persistent app state: SQLite DB, thumbnails, plate-solving catalogs
     - ${APPDATA_PATH:-./appdata}:/config
     # Your astrophotography library (read-only). Add subfolders as Watched Paths.
     - ${MEDIA_PATH:-/mnt/user/astro}:/mnt/astro:ro
@@ -22,8 +22,9 @@ x-app: &app
     # - EXPORT_MAP_TO=P:\astro
   restart: unless-stopped
   # Give a worker time to finish its current file(s) before Docker SIGKILLs it on
-  # stop / scale-down. Must exceed a single job's runtime (raise if frames are big).
-  stop_grace_period: 90s
+  # stop / scale-down. Must exceed a single job's runtime: a solve can take 30 s in
+  # seiza plus 120 s in ASTAP (raise if frames are big).
+  stop_grace_period: 180s
   depends_on:
     - redis
 
@@ -54,6 +55,7 @@ services:
       - REDIS_URL=redis://redis:6379/0
       - BROWSE_ROOTS=/mnt
       - WORKER_CONCURRENCY=${WORKER_CONCURRENCY:-2}   # concurrent jobs per worker
+      - SEIZA_TIME_LIMIT=${SEIZA_TIME_LIMIT:-30}      # seconds before ASTAP takes over a frame
     networks:
       - internal      # only needs redis + the shared /config volume
     # Scale at runtime: docker compose up -d --scale worker=4

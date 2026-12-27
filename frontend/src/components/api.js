@@ -154,8 +154,8 @@ export const setSite = (site) =>
     body: JSON.stringify(site),
   })
 
-// ASTAP / plate solving
-export const getAstap = () => request('/api/config/astap')
+// Plate solving (seiza, with ASTAP as fallback)
+export const getSolver = () => request('/api/config/solver')
 export const setAstap = (path) =>
   request('/api/config/astap', {
     method: 'PUT',

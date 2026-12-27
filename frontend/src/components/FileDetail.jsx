@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { BASE, solveFile, getFile, getAstap, errorText } from './api.js'
+import { BASE, solveFile, getFile, getSolver, errorText } from './api.js'
 import { gradeOf } from './useGrading.js'
 import DiagnosticsOverlay from './DiagnosticsOverlay.jsx'
 import Icon from './Icon.jsx'
@@ -76,7 +76,7 @@ function useFitBox(stageRef, natural) {
 
 export default function FileDetail({ file, onClose, grading, compare }) {
   const [d, setD] = useState(file)              // local copy; updates after a solve
-  const [astapOk, setAstapOk] = useState(false)
+  const [solverOk, setSolverOk] = useState(false)
   const [solving, setSolving] = useState(false)
   const [solveMsg, setSolveMsg] = useState(null) // { text, ok }
   const [overlay, setOverlay] = useState(readOverlayPref)
@@ -103,7 +103,7 @@ export default function FileDetail({ file, onClose, grading, compare }) {
     setSolveMsg(null)
     setPeep(null)
   }, [file.id])
-  useEffect(() => { getAstap().then(a => setAstapOk(a.available)).catch(() => {}) }, [])
+  useEffect(() => { getSolver().then(s => setSolverOk(s.available)).catch(() => {}) }, [])
   useEffect(() => () => clearInterval(pollRef.current), [])
 
   const toggleOverlay = useCallback(() => {
@@ -154,8 +154,8 @@ export default function FileDetail({ file, onClose, grading, compare }) {
           if (fresh.solved === 1 && (d.solved !== 1 || fresh.wcs_ra !== d.wcs_ra)) {
             setD(fresh); setSolving(false); setSolveMsg({ text: 'Solved', ok: true })
             clearInterval(pollRef.current)
-          } else if (Date.now() - started > 45000) {
-            setSolving(false); setSolveMsg({ text: 'No result yet — check the queue and ASTAP, then reopen later.' })
+          } else if (Date.now() - started > 90000) {
+            setSolving(false); setSolveMsg({ text: 'No result yet — check the queue, then reopen later.' })
             clearInterval(pollRef.current)
           }
         } catch { /* keep polling */ }
@@ -202,8 +202,8 @@ export default function FileDetail({ file, onClose, grading, compare }) {
               {solveMsg.text}
             </span>
           )}
-          <button className="btn-secondary btn-sm" onClick={handleSolve} disabled={solving || !astapOk}
-                  title={astapOk ? 'Plate solve this frame with ASTAP' : 'ASTAP is not configured (Settings)'}>
+          <button className="btn-secondary btn-sm" onClick={handleSolve} disabled={solving || !solverOk}
+                  title={solverOk ? 'Plate solve this frame' : 'No plate solver is set up (Settings)'}>
             <Icon name="crosshair" size={14} />{solving ? 'Solving…' : 'Plate solve'}
           </button>
           <button className="icon-btn" onClick={onClose} title="Close (Esc)" aria-label="Close">

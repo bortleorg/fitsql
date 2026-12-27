@@ -3,14 +3,14 @@
 Three services from one image:
 
 - **web** — FastAPI + the built React UI (host **8400** → container 8000)
-- **worker** — does the heavy lifting (FITS read, thumbnails, SEP quality, ASTAP
+- **worker** — does the heavy lifting (FITS read, thumbnails, SEP quality, plate
   solve). Scales horizontally; default **2 replicas**.
 - **redis** — the job queue between web and workers.
 
 You provide:
 
 1. A **data volume** (`/config`) for persistent state: the SQLite database,
-   thumbnails, and the downloaded ASTAP star database. Mounted to **both** web
+   thumbnails, and the downloaded plate-solving catalogs. Mounted to **both** web
    and worker.
 2. Your **astrophotography library**, mounted read-only to both, which you index.
 
@@ -115,13 +115,16 @@ All env values can also be set later in the **Settings** page (except `PUBLIC_AP
 
 1. **Settings → Watched Paths**: add `/mnt/astro` (or set `WATCH_PATHS`).
 2. **Settings → Scan All Paths**: index your library (streamed progress).
-3. **Settings → Plate Solving → Star database**: download one (saved to
-   `/config`, survives container updates):
-   - **D50** (~900 MB) — recommended default; works narrow → wide.
-   - **D20** (~400 MB) — smaller, medium/wide fields.
-   - **D05** (~100 MB) — compact, wide/medium fields.
-   - **W08** (~1 MB) — very wide fields only (mag 8).
-   ASTAP itself is already bundled; you only need the star database.
+3. **Settings → Plate solving**: download the solver catalogs (saved to
+   `/config`, survive container updates). Seiza is tried first and ASTAP takes the
+   frames it can't solve; either works alone, both together solve the most.
+   - **Seiza**: one download, 2.3 GB (3 GB installed, about 5.3 GB free needed).
+   - **ASTAP**: one star database:
+     - **D50** (~900 MB) — recommended default; works narrow → wide.
+     - **D20** (~400 MB) — smaller, medium/wide fields.
+     - **D05** (~100 MB) — compact, wide/medium fields.
+     - **W08** (~1 MB) — very wide fields only (mag 8).
+   Both solvers are already bundled; you only need their catalogs.
 4. **Settings → Plate solve unsolved lights** — solves frames whose headers
    lack a WCS. Frames already solved by your capture software are read for free.
 5. **Settings → Export Path Mapping**: set `from` = `/mnt/astro`, `to` = the
@@ -139,8 +142,10 @@ All env values can also be set later in the **Settings** page (except `PUBLIC_AP
   ```bash
   docker build --build-arg ASTAP_CLI_URL=<new-url> -t fitsql .
   ```
-- **Originals are never modified** — plate solving writes to a temp dir and
-  parses the result.
+- **Hopeless frames**: seiza searches for up to `SEIZA_TIME_LIMIT` seconds (default
+  30) before ASTAP takes over, so a batch with many starless or trailed frames is
+  slow. Exposures under 1 s go straight to ASTAP when it is set up.
+- **Originals are never modified** — ASTAP writes to a temp dir, seiza only reads.
 - **Permissions**: the container writes only to `/config`; the library mount is
   read-only. Ensure `/config` is writable by the container.
 - **Backups**: everything persistent is under `/config`. Back up that folder.

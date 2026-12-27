@@ -2,7 +2,7 @@
 Central runtime configuration, driven by environment variables so the app can
 run self-contained in a container with only volume mounts + env set.
 
-Persistent state (SQLite DB, thumbnails, ASTAP star database) lives under
+Persistent state (SQLite DB, thumbnails, plate-solving catalogs) lives under
 DATA_DIR — mount that to a volume. The media to index is mounted separately and
 referenced by the watched paths.
 """
@@ -42,6 +42,15 @@ STATIC_DIR = _env_path("STATIC_DIR", Path(__file__).resolve().parent / "static")
 # this env value is the default seeded on first boot.
 ASTAP_PATH = os.environ.get("ASTAP_PATH") or None
 ASTAP_DB_DIR = _env_path("ASTAP_DB_DIR", DATA_DIR / "astap_db")
+
+# Seiza plate solver — tried first; ASTAP takes the frames it can't solve. Seiza
+# searches until SEIZA_TIME_LIMIT seconds on a hopeless frame (solvable benchmark
+# frames needed 0.1 s, or up to 17 s when the header position was wrong). Exposures
+# under SEIZA_MIN_EXPOSURE_S skip it when ASTAP is set up: sub-second snapshots don't
+# solve, and would each use up the whole limit.
+SEIZA_DIR = _env_path("SEIZA_DIR", DATA_DIR / "seiza_db")
+SEIZA_TIME_LIMIT = float(os.environ.get("SEIZA_TIME_LIMIT", "30"))
+SEIZA_MIN_EXPOSURE_S = float(os.environ.get("SEIZA_MIN_EXPOSURE_S", "1.0"))
 
 # Optional: auto-seed watched paths on first boot (comma-separated container paths)
 WATCH_PATHS = [p.strip() for p in os.environ.get("WATCH_PATHS", "").split(",") if p.strip()]
