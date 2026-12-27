@@ -24,9 +24,10 @@ backend/thumbnails/*
 !backend/thumbnails/.gitkeep
 backend/previews/
 
-# Container data volume / downloaded ASTAP star databases
+# Container data volume / downloaded plate-solving catalogs
 backend/data/
 backend/astap_db/
+backend/seiza_db/
 appdata/
 
 # ── Node / frontend ──────────────────────────────────────────────────────────

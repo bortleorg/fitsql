@@ -3,7 +3,7 @@ import {
   getPaths, addPath, deletePath, browse,
   triggerScan, triggerScanPath, triggerReanalyze, triggerPlatesolve,
   resetDatabase, pruneMissing,
-  getSite, setSite, getAstap, setAstap, getAstapDatabases,
+  getSite, setSite, getSolver, setAstap, getAstapDatabases,
   getExportMap, setExportMap, BASE, errorText,
 } from '../components/api.js'
 import QueuePanel from '../components/QueuePanel.jsx'
@@ -135,7 +135,7 @@ export default function SettingsPage() {
   const resolveAll = async () => {
     const ok = await confirm({
       title: 'Re-solve every light frame?',
-      message: 'Verifies acquisition RA/Dec against ASTAP and flags mismatches (coord_sep). Slow.',
+      message: 'Verifies acquisition RA/Dec against a fresh plate solve and flags mismatches (coord_sep). Slow.',
       confirmLabel: 'Re-solve all',
     })
     if (ok) runJob(() => triggerPlatesolve(false), 'Plate solve all')
@@ -157,18 +157,48 @@ export default function SettingsPage() {
     } catch (e) { toast(`Couldn't save the site: ${errorText(e)}`, { tone: 'danger' }) }
   }
 
-  // ── ASTAP ──
+  // ── Plate solvers ──
+  const [seiza, setSeiza] = useState(null)
   const [astap, setAstapState] = useState({ path: '', available: false })
-  const refreshAstap = useCallback(() => {
-    getAstap().then(a => setAstapState({ path: a.path ?? '', available: a.available })).catch(() => {})
+  const solverReady = !!seiza?.available || astap.available
+  const refreshSolver = useCallback(() => {
+    getSolver().then(s => {
+      setSeiza(s.seiza)
+      setAstapState({ path: s.astap.path ?? '', available: s.astap.available })
+    }).catch(() => {})
   }, [])
-  useEffect(() => { refreshAstap() }, [refreshAstap])
+  useEffect(() => { refreshSolver() }, [refreshSolver])
   const handleSaveAstap = async () => {
     try {
       const a = await setAstap(astap.path.trim() || null)
       setAstapState({ path: a.path ?? '', available: a.available })
       toast(a.available ? 'ASTAP path saved — ready to solve' : 'ASTAP path saved', { tone: 'success' })
     } catch (e) { toast(`Couldn't save the ASTAP path: ${errorText(e)}`, { tone: 'danger' }) }
+  }
+
+  // ── Seiza catalog download (SSE; carries on server-side if this page closes) ──
+  const [seizaProgress, setSeizaProgress] = useState(null)
+  const seizaEsRef = useRef(null)
+  useEffect(() => () => seizaEsRef.current?.close(), [])
+  const seizaBusy = seizaProgress?.phase === 'start' || seizaProgress?.phase === 'download'
+  const handleDownloadSeiza = () => {
+    if (seizaBusy) return
+    setSeizaProgress({ phase: 'start' })
+    const es = new EventSource(`${BASE}/api/seiza/download/stream`)
+    seizaEsRef.current = es
+    es.onmessage = (e) => {
+      const ev = JSON.parse(e.data)
+      if (ev.type === 'progress') setSeizaProgress(ev)
+      else if (ev.type === 'done') {
+        setSeizaProgress(null); es.close(); refreshSolver()
+        toast('Seiza catalogs installed', { tone: 'success' })
+      } else if (ev.type === 'error') {
+        setSeizaProgress({ phase: 'error', message: ev.message }); es.close()
+      }
+    }
+    es.onerror = () => {
+      setSeizaProgress({ phase: 'error', message: 'lost connection to the server' }); es.close(); refreshSolver()
+    }
   }
 
   // ── Star database download (SSE — a download, not a queue job) ──
@@ -190,7 +220,7 @@ export default function SettingsPage() {
       const ev = JSON.parse(e.data)
       if (ev.type === 'progress') setDbProgress(ev)
       else if (ev.type === 'done') {
-        setDbProgress({ phase: 'done' }); setDbDownloading(null); es.close(); refreshDbs(); refreshAstap()
+        setDbProgress({ phase: 'done' }); setDbDownloading(null); es.close(); refreshDbs(); refreshSolver()
         toast('Star database installed', { tone: 'success' })
       } else if (ev.type === 'error') {
         setDbProgress({ phase: 'error', message: ev.message }); setDbDownloading(null); es.close()
@@ -312,11 +342,11 @@ export default function SettingsPage() {
                 <div className="group-label">Plate solving</div>
                 <div className="row">
                   <button className="btn-secondary" onClick={() => runJob(() => triggerPlatesolve(true), 'Plate solve')}
-                          disabled={!astap.available} title={astap.available ? '' : 'Set up ASTAP first'}>
+                          disabled={!solverReady} title={solverReady ? '' : 'Set up a plate solver first'}>
                     <Icon name="crosshair" size={14} />Solve unsolved
                   </button>
-                  <button className="btn-secondary" onClick={resolveAll} disabled={!astap.available}
-                          title={astap.available ? '' : 'Set up ASTAP first'}>
+                  <button className="btn-secondary" onClick={resolveAll} disabled={!solverReady}
+                          title={solverReady ? '' : 'Set up a plate solver first'}>
                     Re-solve all (verify)…
                   </button>
                 </div>
@@ -324,7 +354,7 @@ export default function SettingsPage() {
               <QueuePanel />
               <p className="help-text">
                 Jobs are processed by worker containers — scale with <code>docker compose up --scale worker=N</code>.
-                Re-analyze backfills HFR, FWHM, sky geometry and WCS. Plate solving needs ASTAP and a star database.
+                Re-analyze backfills HFR, FWHM, sky geometry and WCS. Plate solving needs seiza or ASTAP set up below.
               </p>
             </SettingsCard>
 
@@ -350,8 +380,38 @@ export default function SettingsPage() {
               </div>
             </SettingsCard>
 
-            <SettingsCard id="solving" title="Plate solving (ASTAP)"
-                          subtitle="Solve light frames without a WCS. Frames already solved by your capture software are read automatically.">
+            <SettingsCard id="solving" title="Plate solving"
+                          subtitle="Solve light frames without a WCS. Seiza goes first and ASTAP takes the frames it can't solve; either works alone. Frames already solved by your capture software are read automatically.">
+              <div>
+                <div className="sub-heading">Seiza</div>
+                <div className="list-frame">
+                  <div className="list-row">
+                    <Icon name="database" size={15} />
+                    <div className="db-info">
+                      <span className="db-name">Gaia star catalog and blind index</span>
+                      <span className="db-note">
+                        {seiza ? `${(seiza.download_mb / 1024).toFixed(1)} GB download · ${(seiza.installed_mb / 1024).toFixed(1)} GB on disk` : 'Checking…'}
+                      </span>
+                    </div>
+                    {seiza?.catalog_ready
+                      ? <span className="badge badge-success"><Icon name="check" size={11} strokeWidth={2.5} />Installed</span>
+                      : (
+                        <button className="btn-secondary btn-sm" disabled={!seiza?.version || seizaBusy} onClick={handleDownloadSeiza}>
+                          {seizaBusy
+                            ? <><Spinner size={12} />Downloading…</>
+                            : <><Icon name="download" size={13} />{seiza?.downloading ? 'Show progress' : 'Download'}</>}
+                        </button>
+                      )}
+                  </div>
+                </div>
+              </div>
+              {seizaProgress?.phase === 'download' && (
+                <span className="help-text">{seizaProgress.mb.toLocaleString()} MB written so far. The download continues if you leave this page.</span>
+              )}
+              {seizaProgress?.phase === 'error' && <Alert>Download failed: {seizaProgress.message}</Alert>}
+              {seiza && !seiza.version && <Alert>The seiza Python package is not installed on the server.</Alert>}
+
+              <div className="sub-heading">ASTAP</div>
               <div className="field">
                 <label htmlFor="astap-path">ASTAP executable</label>
                 <div className="form-row">
@@ -366,7 +426,7 @@ export default function SettingsPage() {
                 : <span className="status-text"><Icon name="info" size={14} />Not ready — set the executable path and install a star database below</span>}
 
               <div>
-                <div className="sub-heading">Star databases</div>
+                <div className="sub-heading">ASTAP star databases</div>
                 {dbs ? (
                   <div className="list-frame">
                     {dbs.databases.map(d => (

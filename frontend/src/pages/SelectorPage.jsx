@@ -237,7 +237,7 @@ export default function SelectorPage() {
     if (!result) return
     const ok = await confirm({
       title: 'Plate-solve these frames?',
-      message: `ASTAP will solve all ${result.approved.toLocaleString()} approved frames on the worker queue. Originals are never modified.`,
+      message: `All ${result.approved.toLocaleString()} approved frames will be solved on the worker queue. Originals are never modified.`,
       confirmLabel: 'Queue solves',
     })
     if (!ok) return
@@ -404,7 +404,7 @@ export default function SelectorPage() {
                 </button>
               </div>
               <button className="btn-secondary" onClick={handleSolveSelection} disabled={noneApproved}
-                      title="ASTAP-solve every approved frame">
+                      title="Plate-solve every approved frame">
                 <Icon name="crosshair" size={15} />Solve{result ? ` (${result.approved.toLocaleString()})` : ''}
               </button>
             </div>

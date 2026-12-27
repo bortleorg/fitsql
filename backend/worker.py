@@ -2,7 +2,7 @@
 Worker process — runs in its own container (scale with more replicas).
 
 Pulls jobs off the Redis queue and does the heavy lifting (FITS read, thumbnail,
-SEP quality, WCS/ASTAP solve), writing results to the shared SQLite catalog
+SEP quality, plate solve), writing results to the shared SQLite catalog
 (WAL + busy_timeout handle concurrent writers). The web container stays
 responsive because none of this runs in a request.
 
@@ -12,7 +12,7 @@ Job ops:
   reanalyze_all -> enqueue `reanalyze` jobs for lights missing metrics
   reanalyze     -> recompute quality/sky/WCS for one row
   solve_all     -> enqueue `solve` jobs for unsolved lights
-  solve         -> ASTAP plate-solve one row
+  solve         -> plate-solve one row (seiza, then ASTAP)
 """
 from __future__ import annotations
 
@@ -170,17 +170,19 @@ def handle_solve(db, job):
     from database import FitsFile
     row = db.query(
         FitsFile.id, FitsFile.path, FitsFile.ra, FitsFile.dec,
-        FitsFile.naxis1, FitsFile.naxis2, FitsFile.pixel_scale, FitsFile.wcs_scale,
+        FitsFile.naxis1, FitsFile.naxis2, FitsFile.pixel_scale, FitsFile.wcs_scale, FitsFile.exptime,
     ).filter(FitsFile.id == job["id"]).first()
     if not row:
         return
     res = scanner._solve_worker(
         _astap_path(db),
-        (row.id, row.path, row.ra, row.dec, row.naxis1, row.naxis2, row.pixel_scale, row.wcs_scale),
+        (row.id, row.path, row.ra, row.dec, row.naxis1, row.naxis2, row.pixel_scale, row.wcs_scale,
+         row.exptime),
         str(config.ASTAP_DB_DIR),
     )
     if not res.get("ok"):
         raise RuntimeError(res.get("error", "solve failed"))
+    log.info("solved id=%s with %s", row.id, res["solver"])
     wcs = dict(res["wcs"])
     # Flag acquisition-vs-solved pointing disagreement (bad header RA/Dec)
     wcs["coord_sep_arcmin"] = scanner.coord_sep_arcmin(
