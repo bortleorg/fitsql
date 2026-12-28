@@ -7,6 +7,7 @@ import {
   getExportMap, setExportMap, BASE, errorText,
 } from '../components/api.js'
 import QueuePanel from '../components/QueuePanel.jsx'
+import AssistantsCard from '../components/AssistantsCard.jsx'
 import BenchmarkCard from '../components/BenchmarkCard.jsx'
 import Icon from '../components/Icon.jsx'
 import { Alert, LoadingBlock, Modal, PageHeader, Spinner, useConfirm, useToast } from '../components/ui.jsx'
@@ -17,6 +18,7 @@ const SECTIONS = [
   { id: 'site', label: 'Observing site', icon: 'pin' },
   { id: 'solving', label: 'Plate solving', icon: 'crosshair' },
   { id: 'export', label: 'Export mapping', icon: 'download' },
+  { id: 'assistants', label: 'AI assistants', icon: 'plug' },
   { id: 'benchmark', label: 'Benchmark', icon: 'gauge' },
   { id: 'maintenance', label: 'Maintenance', icon: 'wrench' },
   { id: 'danger', label: 'Danger zone', icon: 'alert', danger: true },
@@ -479,6 +481,8 @@ export default function SettingsPage() {
                 </div>
               </div>
             </SettingsCard>
+
+            <AssistantsCard id={sectionId('assistants')} />
 
             <BenchmarkCard id={sectionId('benchmark')} />
 

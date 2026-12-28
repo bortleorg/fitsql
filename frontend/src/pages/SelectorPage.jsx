@@ -76,7 +76,7 @@ const REFERENCE = [
   { label: 'Star metrics', items: ['HFR', 'FWHM', 'FWHM_arcsec', 'psf_fwhm', 'psf_fwhm_arcsec', 'psf_beta', 'Eccentricity', 'trail_score', 'Stars', 'Quality', 'star_flux', 'streaks'] },
   { label: 'Background & grid', items: ['Background', 'bg_spread', 'bg_dip', 'empty_cells'] },
   { label: 'Versus own session', items: ['star_drop', 'hfr_rise', 'empty_rise', 'spread_rise', 'flux_drop', 'dip_rise', 'transparency'] },
-  { label: 'Capture & optics', items: ['Exptime', 'Focal', 'pixel_scale', 'width', 'height', 'fov', 'fov_w', 'fov_h', 'ccd_temp', 'set_temp', 'temp_delta'] },
+  { label: 'Capture & optics', items: ['Exptime', 'Focal', 'pixel_scale', 'width', 'height', 'fov', 'fov_w', 'fov_h', 'ccd_temp', 'set_temp', 'temp_delta', 'gain', 'offset', 'binning'] },
   { label: 'Pointing & plate solve', items: ['RA', 'Dec', 'acquisition_ra/dec', 'astap_ra/dec', 'coord_sep', 'solved', 'wcs_scale', 'wcs_rotation'] },
   { label: 'Sky geometry', items: ['Altitude', 'Airmass', 'MoonSep', 'MoonIllum', 'MoonAlt'] },
   { label: 'Text fields', items: ["filter=='h'", 'object', 'imagetyp', 'telescop', 'instrume', 'bayer', 'path', 'filename'] },

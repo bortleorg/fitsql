@@ -176,3 +176,12 @@ export const setExportMap = (src, dst) =>
 // Maintenance
 export const resetDatabase = () => request('/api/reset', { method: 'POST' })
 export const pruneMissing = () => request('/api/prune', { method: 'POST' })
+
+// AI assistants (MCP server)
+const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+export const getMcp = () => request('/api/mcp')
+export const saveMcpSettings = (body) => request('/api/mcp/settings', json('PUT', body))
+export const saveMcpPassword = (password) => request('/api/mcp/password', json('PUT', { password }))
+export const createMcpToken = (body) => request('/api/mcp/tokens', json('POST', body))
+export const deleteMcpToken = (id) => request(`/api/mcp/tokens/${id}`, { method: 'DELETE' })
+export const deleteMcpConnection = (id) => request(`/api/mcp/connections/${id}`, { method: 'DELETE' })

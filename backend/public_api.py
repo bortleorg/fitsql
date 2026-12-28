@@ -13,13 +13,14 @@ import os
 import typing
 from datetime import datetime, timezone
 from functools import lru_cache
-from typing import Optional
+from typing import List, Optional, Union
 
 import numpy as np
 from fastapi import Depends, FastAPI, Path, Query, Request, Security
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import APIKeyHeader, APIKeyQuery
+from pydantic import BaseModel
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, defer
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -87,12 +88,12 @@ Variables: `hfr, fwhm, fwhm_arcsec, psf_fwhm, psf_fwhm_arcsec, psf_beta, eccentr
 empty_cells, bg_spread, bg_dip, star_flux, streaks, stars,
 quality, background, exptime, focal, pixel_scale, ra, dec, acquisition_ra/dec, astap_ra/dec,
 coord_sep, fov, fov_w, fov_h, width, height, solved, wcs_scale, wcs_rotation, altitude, azimuth,
-airmass, moonsep, moonillum, moonalt, ccd_temp, set_temp, temp_delta, date, hour` · sequence (each frame
+airmass, moonsep, moonillum, moonalt, ccd_temp, set_temp, temp_delta, gain, offset, binning, date, hour` · sequence (each frame
 vs. the other frames of its target/filter/rig/exposure session): `star_drop, hfr_rise, empty_rise, spread_rise,
 flux_drop, dip_rise, transparency` · strings: `object, filter, imagetyp, telescop, instrume, bayer, path, filename` ·
 booleans: `light, dark, flat, bias, osc, mono, rejected, accepted, good_tracking, trailed, occluded,
 seq_anomaly, seq_ok, satellite, shadow, off_setpoint` (metric-based booleans are false until a frame is analyzed).
-Functions: `median, mean, std, mad, madstd, percentile(x,q), min, max, abs, sqrt, log,
+Functions: `median, mean, std, mad, madstd, percentile(x,q) with q from 0 to 100, min, max, abs, sqrt, log,
 log10, isnan/missing/present, like(x,pat), between(x,lo,hi), contains(ra,dec),
 angsep(ra,dec)`. Operators: `&& || ! < <= > >= == != + - * / %`, `x [not] like '…'`,
 `x [not] between a and b`. Aggregates and the sequence variables are computed over the frames
@@ -273,8 +274,8 @@ def sequence_for(db: Session, frames) -> dict:
 
 
 class _Ctx:
-    def __init__(self, request: Request, db: Session, selection: dict):
-        self.base = _api_base(request)
+    def __init__(self, base: str, db: Session, selection: dict):
+        self.base = base
         self.sel = selection
         self.map_src = get_config(db, "export_map_from") or config.EXPORT_MAP_FROM
         self.map_dst = get_config(db, "export_map_to") or config.EXPORT_MAP_TO
@@ -524,13 +525,198 @@ EXPAND_DOC = ("Opt-in groups to add on top of `fields`, comma-separated: `header
 GRADES = {"accepted", "rejected", "unmarked"}
 
 
-def _csv(v: Optional[str]):
+def _csv(v: Union[str, list, None]):
+    if isinstance(v, list):
+        return v
     return [x.strip() for x in v.split(",") if x.strip()] if v else []
 
 
 def _in_or_eq(q, col, value):
     vals = _csv(value)
     return q.filter(col.in_(vals)) if len(vals) > 1 else (q.filter(col == vals[0]) if vals else q)
+
+
+class FrameFilters(BaseModel):
+    """Everything GET /frames can filter on (see its parameters); the MCP tools use it too."""
+    # Text takes the query-string form (comma-separated, `object` as a substring); a list
+    # holds exact values
+    ids: Union[str, List[int], None] = None
+    object: Union[str, List[str], None] = None
+    image_type: Union[str, List[str], None] = None
+    filter: Union[str, List[str], None] = None
+    telescope: Union[str, List[str], None] = None
+    camera: Union[str, List[str], None] = None
+    color: Optional[typing.Literal["osc", "mono"]] = None
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+    exposure_min: Optional[float] = None
+    exposure_max: Optional[float] = None
+    focal_length_min: Optional[float] = None
+    focal_length_max: Optional[float] = None
+    hfr_max: Optional[float] = None
+    fwhm_max: Optional[float] = None
+    eccentricity_max: Optional[float] = None
+    trail_score_max: Optional[float] = None
+    good_tracking: Optional[bool] = None
+    psf_fwhm_max: Optional[float] = None
+    empty_cells_max: Optional[float] = None
+    occluded: Optional[bool] = None
+    satellite: Optional[bool] = None
+    background_dip_max: Optional[float] = None
+    shadow: Optional[bool] = None
+    stars_min: Optional[int] = None
+    quality_min: Optional[float] = None
+    solved: Optional[bool] = None
+    rejected: Optional[bool] = None
+    grade: Optional[str] = None
+    file_format: Optional[typing.Literal["fits", "xisf"]] = None
+    path_like: Optional[str] = None
+    path_not_like: Optional[str] = None
+    watched_path_id: Optional[int] = None
+    indexed_since: Optional[datetime] = None
+    near_ra: Optional[float] = None
+    near_dec: Optional[float] = None
+    radius_deg: Optional[float] = None
+    covers_ra: Optional[float] = None
+    covers_dec: Optional[float] = None
+    sky: Optional[str] = None            # a spatial condition, as an expression
+    where: Optional[str] = None
+    indexing: typing.Literal["ok", "failed", "all"] = "ok"
+
+
+def _filtered(q, f: FrameFilters):
+    """(`q` with the SQL filters applied, expressions covering the rest, to apply in order)."""
+    core = _core()
+    if f.indexing == "ok":
+        q = q.filter(FitsFile.index_error.is_(None))
+    elif f.indexing == "failed":
+        q = q.filter(FitsFile.index_error.isnot(None))
+    if f.ids:
+        try:
+            q = q.filter(FitsFile.id.in_([int(i) for i in _csv(f.ids)]))
+        except ValueError:
+            raise ApiException(400, "invalid_parameter", "`ids` must be comma-separated integers.")
+    if isinstance(f.object, list):
+        q = q.filter(FitsFile.object.in_(f.object))
+    elif f.object:
+        q = q.filter(FitsFile.object.ilike(f"%{f.object}%"))
+    q = _in_or_eq(q, FitsFile.imagetyp, f.image_type)
+    q = _in_or_eq(q, FitsFile.filter, f.filter)
+    q = _in_or_eq(q, FitsFile.telescop, f.telescope)
+    q = _in_or_eq(q, FitsFile.instrume, f.camera)
+    if f.color == "osc":
+        q = q.filter(FitsFile.bayer.isnot(None), FitsFile.bayer != "")
+    elif f.color == "mono":
+        q = q.filter((FitsFile.bayer.is_(None)) | (FitsFile.bayer == ""))
+    if f.date_from:
+        q = q.filter(FitsFile.date_obs >= core._date_bound(f.date_from))
+    if f.date_to:
+        q = q.filter(FitsFile.date_obs <= core._date_bound(f.date_to, end=True))
+    for col, lo, hi in ((FitsFile.exptime, f.exposure_min, f.exposure_max),
+                        (FitsFile.focal_length, f.focal_length_min, f.focal_length_max),
+                        (FitsFile.median_hfr, None, f.hfr_max), (FitsFile.median_fwhm, None, f.fwhm_max),
+                        (FitsFile.eccentricity, None, f.eccentricity_max), (FitsFile.trail_score, None, f.trail_score_max),
+                        (FitsFile.psf_fwhm, None, f.psf_fwhm_max), (FitsFile.empty_cells, None, f.empty_cells_max),
+                        (FitsFile.bg_dip, None, f.background_dip_max),
+                        (FitsFile.star_count, f.stars_min, None),
+                        (FitsFile.quality_score, f.quality_min, None)):
+        if lo is not None:
+            q = q.filter(col >= lo)
+        if hi is not None:
+            q = q.filter(col <= hi)
+    if f.good_tracking is not None:
+        q = q.filter(FitsFile.trail_score <= config.TRAIL_THRESHOLD if f.good_tracking
+                     else FitsFile.trail_score > config.TRAIL_THRESHOLD)
+    # NULL metrics fail both comparisons, so unanalyzed frames match neither true nor false
+    if f.occluded is not None:
+        q = q.filter(FitsFile.empty_cells > config.OCCLUDED_THRESHOLD if f.occluded
+                     else FitsFile.empty_cells <= config.OCCLUDED_THRESHOLD)
+    if f.satellite is not None:
+        q = q.filter(FitsFile.streaks > 0 if f.satellite else FitsFile.streaks == 0)
+    if f.shadow is not None:
+        q = q.filter(FitsFile.bg_dip > config.SHADOW_THRESHOLD if f.shadow
+                     else FitsFile.bg_dip <= config.SHADOW_THRESHOLD)
+    if f.grade:
+        grades = set(_csv(f.grade))
+        if not grades or grades - GRADES:
+            raise ApiException(400, "invalid_parameter", "`grade` takes accepted, rejected and/or unmarked.",
+                               {"unknown": sorted(grades - GRADES)})
+        q = q.filter(or_(*[{"accepted": FitsFile.rejected == 0, "rejected": FitsFile.rejected == 1,
+                            "unmarked": FitsFile.rejected.is_(None)}[g] for g in sorted(grades)]))
+    if f.file_format:
+        exts = [e for e, fmt in _FORMATS.items() if fmt == f.file_format]
+        q = q.filter(or_(*[FitsFile.path.ilike(f"%{e}") for e in exts]))
+    if f.solved is not None:
+        q = q.filter(FitsFile.solved == 1) if f.solved else q.filter((FitsFile.solved.is_(None)) | (FitsFile.solved != 1))
+    if f.rejected is not None:
+        q = q.filter(FitsFile.rejected == 1) if f.rejected else q.filter((FitsFile.rejected.is_(None)) | (FitsFile.rejected != 1))
+    if f.path_like and f.path_like.strip():
+        q = q.filter(core._norm_path_col().ilike(core._path_pattern(f.path_like)))
+    if f.path_not_like and f.path_not_like.strip():
+        q = q.filter(~core._norm_path_col().ilike(core._path_pattern(f.path_not_like)))
+    if f.watched_path_id is not None:
+        q = q.filter(FitsFile.watched_path_id == f.watched_path_id)
+    if f.indexed_since is not None:
+        since = f.indexed_since
+        if since.tzinfo is not None:
+            since = since.astimezone(timezone.utc).replace(tzinfo=None)
+        q = q.filter(FitsFile.indexed_at >= since)
+
+    # Spatial filters and `where` run through the expression engine (in memory)
+    clauses = [f"({f.sky})"] if f.sky else []
+    if any(v is not None for v in (f.near_ra, f.near_dec, f.radius_deg)):
+        if None in (f.near_ra, f.near_dec, f.radius_deg):
+            raise ApiException(400, "invalid_parameter", "Cone search needs near_ra, near_dec and radius_deg together.")
+        clauses.append(f"angsep({f.near_ra!r}, {f.near_dec!r}) <= {f.radius_deg!r}")
+    if (f.covers_ra is None) != (f.covers_dec is None):
+        raise ApiException(400, "invalid_parameter", "covers_ra and covers_dec must be given together.")
+    if f.covers_ra is not None:
+        clauses.append(f"contains({f.covers_ra!r}, {f.covers_dec!r})")
+    # `where` comes last and by itself: its medians are those of the frames that pass the rest
+    return q, [e for e in (" && ".join(clauses), (f.where or "").strip()) if e]
+
+
+def _approve(rows, expression: str, unmeasured: Optional[dict] = None):
+    """The rows a selection expression keeps. Metrics it uses that some rows lack are added to
+    `unmeasured`: name -> (rows without it, rows)."""
+    try:
+        mask = _core()._evaluate_candidates(rows, expression, unmeasured)
+    except expr_engine.ExpressionError as e:
+        raise ApiException(400, "invalid_expression", f"Expression error: {e}")
+    except Exception as e:                       # e.g. comparing a string column to a number
+        raise ApiException(400, "invalid_expression", f"Expression could not be evaluated: {e}")
+    return [r for r, ok in zip(rows, mask) if ok]
+
+
+def matching_rows(db: Session, f: FrameFilters, order=(), columns=(), unmeasured=None):
+    """Every matching frame as a light row: the columns expressions can use (plus `columns`), no FITS header."""
+    q, expressions = _filtered(db.query(*_core().EVAL_COLUMNS, *columns), f)
+    rows = q.order_by(*order).all()
+    for expression in expressions:
+        rows = _approve(rows, expression, unmeasured)
+    return rows
+
+
+def load_frames(db: Session, ids, with_header=False):
+    """Full frames by id, in the order given; ids that no longer exist are skipped."""
+    ids = list(ids)
+    q = db.query(FitsFile)
+    if not with_header:
+        q = q.options(defer(FitsFile.header_json))
+    found = {f.id: f for f in q.filter(FitsFile.id.in_(ids))} if ids else {}
+    return [found[i] for i in ids if i in found]
+
+
+def select_frames(db: Session, f: FrameFilters, order, offset: int, limit: int, with_header=False, unmeasured=None):
+    """(number of matching frames, the requested slice of them)."""
+    q, expressions = _filtered(db.query(FitsFile), f)
+    if expressions:
+        # Evaluated in memory over the whole selection: only the page gets loaded in full
+        rows = matching_rows(db, f, order, unmeasured=unmeasured)
+        return len(rows), load_frames(db, [r.id for r in rows[offset:offset + limit]], with_header)
+    if not with_header:
+        q = q.options(defer(FitsFile.header_json))
+    return q.count(), q.order_by(*order).offset(offset).limit(limit).all()
 
 
 @public_app.get("/frames", response_model=S.FramePage, response_model_exclude_unset=True, tags=["Frames"],
@@ -602,113 +788,22 @@ def list_frames(
                                                             "that could not be read (see status.index_error)."),
     db: Session = Depends(get_db),
 ):
-    core = _core()
     sel = parse_selection(fields, expand)
-    order = parse_sort(sort)
-
-    q = db.query(FitsFile)
-    if "header" not in sel:
-        q = q.options(defer(FitsFile.header_json))
-    if indexing == "ok":
-        q = q.filter(FitsFile.index_error.is_(None))
-    elif indexing == "failed":
-        q = q.filter(FitsFile.index_error.isnot(None))
-    if ids:
-        try:
-            q = q.filter(FitsFile.id.in_([int(i) for i in _csv(ids)]))
-        except ValueError:
-            raise ApiException(400, "invalid_parameter", "`ids` must be comma-separated integers.")
-    if object:
-        q = q.filter(FitsFile.object.ilike(f"%{object}%"))
-    q = _in_or_eq(q, FitsFile.imagetyp, image_type)
-    q = _in_or_eq(q, FitsFile.filter, filter)
-    q = _in_or_eq(q, FitsFile.telescop, telescope)
-    q = _in_or_eq(q, FitsFile.instrume, camera)
-    if color == "osc":
-        q = q.filter(FitsFile.bayer.isnot(None), FitsFile.bayer != "")
-    elif color == "mono":
-        q = q.filter((FitsFile.bayer.is_(None)) | (FitsFile.bayer == ""))
-    if date_from:
-        q = q.filter(FitsFile.date_obs >= core._date_bound(date_from))
-    if date_to:
-        q = q.filter(FitsFile.date_obs <= core._date_bound(date_to, end=True))
-    for col, lo, hi in ((FitsFile.exptime, exposure_min, exposure_max),
-                        (FitsFile.focal_length, focal_length_min, focal_length_max),
-                        (FitsFile.median_hfr, None, hfr_max), (FitsFile.median_fwhm, None, fwhm_max),
-                        (FitsFile.eccentricity, None, eccentricity_max), (FitsFile.trail_score, None, trail_score_max),
-                        (FitsFile.psf_fwhm, None, psf_fwhm_max), (FitsFile.empty_cells, None, empty_cells_max),
-                        (FitsFile.bg_dip, None, background_dip_max),
-                        (FitsFile.star_count, stars_min, None),
-                        (FitsFile.quality_score, quality_min, None)):
-        if lo is not None:
-            q = q.filter(col >= lo)
-        if hi is not None:
-            q = q.filter(col <= hi)
-    if good_tracking is not None:
-        q = q.filter(FitsFile.trail_score <= config.TRAIL_THRESHOLD if good_tracking
-                     else FitsFile.trail_score > config.TRAIL_THRESHOLD)
-    # NULL metrics fail both comparisons, so unanalyzed frames match neither true nor false
-    if occluded is not None:
-        q = q.filter(FitsFile.empty_cells > config.OCCLUDED_THRESHOLD if occluded
-                     else FitsFile.empty_cells <= config.OCCLUDED_THRESHOLD)
-    if satellite is not None:
-        q = q.filter(FitsFile.streaks > 0 if satellite else FitsFile.streaks == 0)
-    if shadow is not None:
-        q = q.filter(FitsFile.bg_dip > config.SHADOW_THRESHOLD if shadow
-                     else FitsFile.bg_dip <= config.SHADOW_THRESHOLD)
-    if grade:
-        grades = set(_csv(grade))
-        if not grades or grades - GRADES:
-            raise ApiException(400, "invalid_parameter", "`grade` takes accepted, rejected and/or unmarked.",
-                               {"unknown": sorted(grades - GRADES)})
-        q = q.filter(or_(*[{"accepted": FitsFile.rejected == 0, "rejected": FitsFile.rejected == 1,
-                            "unmarked": FitsFile.rejected.is_(None)}[g] for g in sorted(grades)]))
-    if file_format:
-        exts = [e for e, fmt in _FORMATS.items() if fmt == file_format]
-        q = q.filter(or_(*[FitsFile.path.ilike(f"%{e}") for e in exts]))
-    if solved is not None:
-        q = q.filter(FitsFile.solved == 1) if solved else q.filter((FitsFile.solved.is_(None)) | (FitsFile.solved != 1))
-    if rejected is not None:
-        q = q.filter(FitsFile.rejected == 1) if rejected else q.filter((FitsFile.rejected.is_(None)) | (FitsFile.rejected != 1))
-    if path_like and path_like.strip():
-        q = q.filter(core._norm_path_col().ilike(core._path_pattern(path_like)))
-    if path_not_like and path_not_like.strip():
-        q = q.filter(~core._norm_path_col().ilike(core._path_pattern(path_not_like)))
-    if watched_path_id is not None:
-        q = q.filter(FitsFile.watched_path_id == watched_path_id)
-    if indexed_since is not None:
-        if indexed_since.tzinfo is not None:
-            indexed_since = indexed_since.astimezone(timezone.utc).replace(tzinfo=None)
-        q = q.filter(FitsFile.indexed_at >= indexed_since)
-
-    # Spatial filters and `where` run through the expression engine (in memory)
-    clauses = [f"({where})"] if where and where.strip() else []
-    if any(v is not None for v in (near_ra, near_dec, radius_deg)):
-        if None in (near_ra, near_dec, radius_deg):
-            raise ApiException(400, "invalid_parameter", "Cone search needs near_ra, near_dec and radius_deg together.")
-        clauses.append(f"angsep({near_ra!r}, {near_dec!r}) <= {radius_deg!r}")
-    if (covers_ra is None) != (covers_dec is None):
-        raise ApiException(400, "invalid_parameter", "covers_ra and covers_dec must be given together.")
-    if covers_ra is not None:
-        clauses.append(f"contains({covers_ra!r}, {covers_dec!r})")
-
-    q = q.order_by(*order)
-    offset = (page - 1) * per_page
-    if clauses:
-        rows = q.all()
-        try:
-            mask = core._evaluate_candidates(rows, " && ".join(clauses))
-        except expr_engine.ExpressionError as e:
-            raise ApiException(400, "invalid_expression", f"Expression error: {e}")
-        except Exception as e:                       # e.g. comparing a string column to a number
-            raise ApiException(400, "invalid_expression", f"Expression could not be evaluated: {e}")
-        rows = [r for r, ok in zip(rows, mask) if ok]
-        total, items = len(rows), rows[offset:offset + per_page]
-    else:
-        total = q.count()
-        items = q.offset(offset).limit(per_page).all()
-
-    ctx = _Ctx(request, db, sel).load_sequence(db, items)
+    filters = FrameFilters(
+        ids=ids, object=object, image_type=image_type, filter=filter, telescope=telescope, camera=camera,
+        color=color, date_from=date_from, date_to=date_to, exposure_min=exposure_min,
+        exposure_max=exposure_max, focal_length_min=focal_length_min, focal_length_max=focal_length_max,
+        hfr_max=hfr_max, fwhm_max=fwhm_max, eccentricity_max=eccentricity_max,
+        trail_score_max=trail_score_max, good_tracking=good_tracking, psf_fwhm_max=psf_fwhm_max,
+        empty_cells_max=empty_cells_max, occluded=occluded, satellite=satellite,
+        background_dip_max=background_dip_max, shadow=shadow, stars_min=stars_min, quality_min=quality_min,
+        solved=solved, rejected=rejected, grade=grade, file_format=file_format, path_like=path_like,
+        path_not_like=path_not_like, watched_path_id=watched_path_id, indexed_since=indexed_since,
+        near_ra=near_ra, near_dec=near_dec, radius_deg=radius_deg, covers_ra=covers_ra,
+        covers_dec=covers_dec, where=where, indexing=indexing)
+    total, items = select_frames(db, filters, parse_sort(sort), (page - 1) * per_page, per_page,
+                                 with_header="header" in sel)
+    ctx = _Ctx(_api_base(request), db, sel).load_sequence(db, items)
     pages = max(1, -(-total // per_page))
     links = {"self": str(request.url),
              "next": str(request.url.include_query_params(page=page + 1)) if page < pages else None,
@@ -740,7 +835,7 @@ def get_frame(
 ):
     sel = parse_selection(fields, expand)
     f = _get_frame_or_404(db, frame_id, with_header="header" in sel)
-    return S.Frame.model_validate(frame_dict(f, _Ctx(request, db, sel).load_sequence(db, [f])))
+    return S.Frame.model_validate(frame_dict(f, _Ctx(_api_base(request), db, sel).load_sequence(db, [f])))
 
 
 @public_app.get("/frames/{frame_id}/thumbnail", tags=["Frames"], summary="Get a frame's JPEG thumbnail",
@@ -857,6 +952,26 @@ def _saved_or_404(db, query_id):
     return _core()._saved_to_dict(row)
 
 
+def saved_query_rows(db: Session, state: dict, order=(), include_rejected=False, columns=(), unmeasured=None):
+    """Light rows a saved Selector query approves, exactly as the UI runs it."""
+    core = _core()
+    body = core.QueryRequest(
+        expression=state.get("expression") or "",
+        imagetyp=state.get("imagetyp", "Light Frame") or None,
+        **{k: state.get(k) or None for k in ("object", "filter", "telescop", "instrume", "date_from", "date_to")},
+    )
+    q = core._candidate_query(db, body).filter(FitsFile.index_error.is_(None))
+    rows = q.with_entities(*core.EVAL_COLUMNS, *columns).order_by(*order).all()
+    return [r for r in _approve(rows, body.expression, unmeasured) if include_rejected or not r.rejected]
+
+
+def saved_query_page(db: Session, state: dict, order, offset: int, limit: int, include_rejected=False,
+                     with_header=False, unmeasured=None):
+    """(number of approved frames, the requested slice of them)."""
+    rows = saved_query_rows(db, state, order, include_rejected, unmeasured=unmeasured)
+    return len(rows), load_frames(db, [r.id for r in rows[offset:offset + limit]], with_header)
+
+
 @public_app.get("/queries", response_model=list[S.SavedQueryInfo], tags=["Catalog"], summary="Saved Selector queries")
 def list_saved_queries(db: Session = Depends(get_db)):
     return _core().list_queries(db)
@@ -885,29 +1000,13 @@ def saved_query_frames(
     include_rejected: bool = Query(False),
     db: Session = Depends(get_db),
 ):
-    core = _core()
     state = _saved_or_404(db, query_id)["query"]
     sel = parse_selection(fields, expand)
     order = parse_sort(sort)
-    body = core.QueryRequest(
-        expression=state.get("expression") or "",
-        imagetyp=state.get("imagetyp", "Light Frame") or None,
-        **{k: state.get(k) or None for k in ("object", "filter", "telescop", "instrume", "date_from", "date_to")},
-    )
-    q = core._candidate_query(db, body).filter(FitsFile.index_error.is_(None))
-    if "header" not in sel:
-        q = q.options(defer(FitsFile.header_json))
-    rows = q.order_by(*order).all()
-    try:
-        mask = core._evaluate_candidates(rows, body.expression)
-    except expr_engine.ExpressionError as e:
-        raise ApiException(400, "invalid_expression", f"Saved expression error: {e}")
-    rows = [r for r, ok in zip(rows, mask) if ok and (include_rejected or not r.rejected)]
-
-    total, pages = len(rows), max(1, -(-len(rows) // per_page))
     start = (page - 1) * per_page
-    page_rows = rows[start:start + per_page]
-    ctx = _Ctx(request, db, sel).load_sequence(db, page_rows)
+    total, page_rows = saved_query_page(db, state, order, start, per_page, include_rejected, "header" in sel)
+    pages = max(1, -(-total // per_page))
+    ctx = _Ctx(_api_base(request), db, sel).load_sequence(db, page_rows)
     return S.FramePage.model_validate({
         "items": [frame_dict(f, ctx) for f in page_rows],
         "total": total, "page": page, "per_page": per_page, "pages": pages,
