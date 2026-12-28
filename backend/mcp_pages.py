@@ -1,8 +1,9 @@
 """
-The pages a browser sees while an app connects to the MCP server: the consent page and
+Pages outside the web UI: the one where the owner lets an app connect to the MCP server, and
 plain messages. Self-contained HTML — no scripts, no outside resources.
 """
 import secrets
+from dataclasses import dataclass
 from html import escape
 from typing import Optional
 
@@ -35,7 +36,8 @@ border-radius:10px}
 .hint{color:var(--dim);font-size:13px;margin:6px 0 18px}
 .row{display:flex;flex-direction:row-reverse;gap:10px}button{flex:1;padding:11px;font:inherit;font-weight:600;border-radius:10px;cursor:pointer;
 border:1px solid var(--line);background:transparent;color:inherit}
-button.go{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+a.go{display:block;padding:11px;font-weight:600;text-align:center;text-decoration:none;border-radius:10px;margin-bottom:10px}
+a.go,button.go{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 """
 
@@ -54,8 +56,19 @@ def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
         "Cache-Control": "no-store"})
 
 
-def message(title: str, text: str, status: int = 200) -> HTMLResponse:
-    return _page(title, f"<h1>{escape(title)}</h1><p>{escape(text)}</p>", status)
+def message(title: str, text: str, status: int = 200, link: Optional[tuple] = None) -> HTMLResponse:
+    """`link` is (label, address)."""
+    button = f'<a class="go" href="{escape(link[1])}">{escape(link[0])}</a>' if link else ""
+    return _page(title, f"<h1>{escape(title)}</h1><p>{escape(text)}</p>{button}", status)
+
+
+@dataclass(frozen=True)
+class Owner:
+    """The login that approves apps, and who is signed in."""
+    provider: str
+    sign_in: str
+    name: Optional[str]
+    form_token: Optional[str]
 
 
 def _option(value: str, title: str, text: str, checked: bool) -> str:
@@ -64,7 +77,8 @@ def _option(value: str, title: str, text: str, checked: bool) -> str:
 
 
 def consent(*, client_name: str, document_host: Optional[str], redirect_host: str, local: bool, can_write: bool,
-            access: str, params: dict, password_from_env=False, message: Optional[str] = None) -> HTMLResponse:
+            access: str, params: dict, password_from_env=False, message: Optional[str] = None,
+            owner: Optional[Owner] = None) -> HTMLResponse:
     """Ask the owner to let an app in. Everything about the app is its own claim except the
     host its description came from and where the browser goes next, so those are spelled out."""
     e = escape
@@ -87,16 +101,28 @@ def consent(*, client_name: str, document_host: Optional[str], redirect_host: st
                             "jobs, and set the observing site and export paths. It can't touch your image files.", access == "write") + "</fieldset>")
     else:
         choice = "<p>It will be able to <b>read</b> your catalog: frames, metadata, metrics and images.</p>"
-    source = "The value of MCP_PASSWORD" if password_from_env else "The one set in fitsql under Settings → AI assistants"
-    # Connect comes first because Enter in the password field presses the first button
     error = f'<p class="note bad" role="alert">{e(message)}</p>' if message else ""
+    if owner and not owner.name:
+        return _page(f"Connect {client_name}", f"""
+<h1>Connect {e(client_name)} to your catalog?</h1>
+<p class="dim">You started this from another app. Sign in to fitsql first; then you choose what the app may do.</p>
+<dl>{identity}<dt>Returns to</dt><dd>{where}</dd></dl>{note}{error}
+<a class="go" href="{e(owner.sign_in)}">Sign in with {e(owner.provider)}</a>
+<form method="post" action="/authorize">{hidden}<div class="row"><button name="action" value="deny">Cancel</button></div></form>""")
+    source = "The value of MCP_PASSWORD" if password_from_env else "The one set in fitsql under Settings → AI assistants"
+    if owner:
+        proof = (f'<input type="hidden" name="form_token" value="{e(owner.form_token)}">'
+                 f'<p class="hint">Signed in as <b>{e(owner.name)}</b>.</p>')
+    else:
+        proof = f"""<label class="pw" for="pw">Connection password</label>
+<input id="pw" type="password" name="password" autocomplete="current-password" autofocus>
+<p class="hint">{source}.</p>"""
+    # Connect comes first because Enter in the password field presses the first button
     return _page(f"Connect {client_name}", f"""
 <h1>Connect {e(client_name)} to your catalog?</h1>
 <p class="dim">You started this from another app. You can disconnect it at any time in Settings.</p>
 <dl>{identity}<dt>Returns to</dt><dd>{where}</dd></dl>{note}
 <form method="post" action="/authorize">{hidden}{choice}{error}
-<label class="pw" for="pw">Connection password</label>
-<input id="pw" type="password" name="password" autocomplete="current-password" autofocus>
-<p class="hint">{source}.</p>
+{proof}
 <div class="row"><button class="go" name="action" value="allow">Connect</button>
 <button name="action" value="deny">Cancel</button></div></form>""")

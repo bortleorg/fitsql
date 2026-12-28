@@ -96,6 +96,7 @@ Path in the UI.
 | `BROWSE_ROOTS` | `/mnt` | Roots the folder picker may browse |
 | `LOG_LEVEL` | `INFO` | `DEBUG` for verbose diagnostics; slow queries/requests always warn |
 | `PUBLIC_API_KEYS` | `key1,key2` | Require one of these keys on the read-only API at `/api/v1` (unset = open) |
+| `OIDC_*`, `APP_URL` | | Login with Pocket ID or another provider: see [LOGIN.md](LOGIN.md) |
 | `MCP_*` | | AI assistants: see [MCP.md](MCP.md#environment-variables) |
 
 Site, export mapping and folders can also be set later in the **Settings** page.
@@ -105,7 +106,8 @@ Site, export mapping and folders can also be set later in the **Settings** page.
 
 > **Public API:** read-only, documented at `http://<host>:8400/api/v1/docs`
 > (OpenAPI JSON at `/api/v1/openapi.json`). `PUBLIC_API_KEYS` only protects `/api/v1`
-> — the UI's own `/api/*` endpoints (scan, reset, settings) have no auth, so don't
+> — the UI's own `/api/*` endpoints (scan, reset, settings) have no auth unless you set up a
+> [login](LOGIN.md), so without one don't
 > expose the web port to the internet directly; put a reverse proxy in front that
 > only forwards `/api/v1/`.
 

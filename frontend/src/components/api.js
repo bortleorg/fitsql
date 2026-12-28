@@ -2,8 +2,12 @@
 // VITE_API_BASE=http://localhost:8000 (see .env.development).
 export const BASE = import.meta.env.VITE_API_BASE ?? ''
 
+// Fired on `window` when the server wants a login
+export const SIGNED_OUT = 'fitsql:signed-out'
+
 // "HTTP 404: <detail>" — the FastAPI `detail` when the body has one, else the raw text
 async function httpError(res) {
+  if (res.status === 401) window.dispatchEvent(new Event(SIGNED_OUT))
   const text = await res.text()
   let detail = text
   try {
@@ -22,6 +26,15 @@ async function request(path, options = {}) {
   if (res.status === 204) return null
   return res.json()
 }
+
+// Login
+// Not through request(): a 401 here, from a sign-in proxy in front of fitsql, must not ask again
+export const getLogin = async () => {
+  const res = await fetch(`${BASE}/auth/me`)
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  return res.json()
+}
+export const signOut = () => request('/auth/logout', { method: 'POST' })
 
 // Paths
 export const getPaths = () => request('/api/paths')

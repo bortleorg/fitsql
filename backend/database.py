@@ -232,6 +232,19 @@ class OAuthToken(Base):
     redirect_uri = Column(String, nullable=True)        # codes only
 
 
+class LoginSession(Base):
+    """Someone signed in to the web UI (OpenID Connect). Only the cookie's hash is stored."""
+    __tablename__ = "login_sessions"
+
+    token_hash = Column(String, primary_key=True)
+    subject = Column(String, nullable=False)            # the provider's id for the user
+    name = Column(String, nullable=False)
+    groups = Column(Text, nullable=False)               # JSON, checked against OIDC_ALLOWED_GROUPS on use
+    provider = Column(String, nullable=False)           # issuer and client the session came from
+    created_at = Column(DateTime, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False, index=True)
+
+
 def get_config(db, key, default=None):
     row = db.query(AppConfig).filter(AppConfig.key == key).first()
     return row.value if row else default
