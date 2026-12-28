@@ -2,6 +2,7 @@ import os
 import re
 import json
 import math
+from contextlib import asynccontextmanager
 from pathlib import Path
 from datetime import datetime
 from typing import Literal, Optional
@@ -22,6 +23,8 @@ import scanner
 import expression as expr_engine
 import sequence as seq_engine
 import jobqueue
+import login
+import mcp_server
 from logging_setup import setup_logging
 
 
@@ -49,6 +52,9 @@ QUERY_VARS = {
     "exptime": FitsFile.exptime,
     "ccd_temp": FitsFile.ccd_temp,
     "set_temp": FitsFile.set_temp,
+    "gain": FitsFile.gain,
+    "offset": FitsFile.offset,
+    "binning": FitsFile.xbinning,
     "focal": FitsFile.focal_length,
     "focal_length": FitsFile.focal_length,
     "pixscale": FitsFile.pixel_scale,
@@ -78,6 +84,30 @@ QUERY_VARS = {
 }
 
 
+# Every column the expression engine reads. Selections are evaluated over rows of just
+# these: loading whole frames (each with its FITS header) is several times slower.
+# The names /api/v1 and the MCP tools give some of them work in expressions too
+VAR_ALIASES = {
+    "camera": "instrume", "telescope": "telescop", "image_type": "imagetyp", "night": "date", "exposure": "exptime",
+    "exposure_s": "exptime", "focal_length_mm": "focal_length", "sensor_temp_c": "ccd_temp",
+    "sensor_setpoint_c": "set_temp", "binning_x": "binning", "star_count": "stars", "hfr_px": "hfr", "fwhm_px": "fwhm",
+    "psf_fwhm_px": "psf_fwhm", "score": "quality", "background_adu": "background", "star_flux_adu": "star_flux",
+    "background_spread_sigma": "bg_spread", "background_dip": "bg_dip", "streak_count": "streaks",
+    "altitude_deg": "altitude", "azimuth_deg": "azimuth", "moon_separation_deg": "moonsep",
+    "moon_illumination": "moonillum", "moon_altitude_deg": "moonalt", "ra_deg": "ra", "dec_deg": "dec",
+}
+
+# What analysis, not the camera, puts into a frame's entry
+MEASURED = ("hfr", "fwhm", "fwhm_arcsec", "ecc", "eccentricity", "trail", "trail_score", "empty_cells", "bg_spread",
+            "bg_dip", "psf_fwhm", "psf_beta", "beta", "star_flux", "streaks", "stars", "starcount", "quality", "background",
+            "altitude", "airmass", "moonsep", "moonillum", "moonalt")
+
+EVAL_COLUMNS = tuple({c.key: c for c in (
+    FitsFile.id, FitsFile.path, FitsFile.filename, FitsFile.object, FitsFile.imagetyp, FitsFile.filter,
+    FitsFile.telescop, FitsFile.instrume, FitsFile.bayer, FitsFile.date_obs, FitsFile.rejected,
+    FitsFile.fov_w, FitsFile.fov_h, *QUERY_VARS.values())}.values())
+
+
 def get_site_default(db: Session) -> Optional[dict]:
     """Read the configured default observing site, if any."""
     lat = get_config(db, "site_lat")
@@ -98,22 +128,32 @@ import config
 THUMBNAILS_DIR = config.THUMBNAILS_DIR
 
 # ── App ──────────────────────────────────────────────────────────────────────
-app = FastAPI(title="fitsql", version="1.0.0")
+@asynccontextmanager
+async def lifespan(_app):
+    on_startup()
+    async with mcp_server.running():
+        yield
+
+
+app = FastAPI(title="fitsql", version="1.0.0", lifespan=lifespan)
+app.add_middleware(login.LoginGuard)
+app.add_middleware(mcp_server.PublicHostGuard)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,         # other sites may use keys and tokens, never someone's login cookie
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["WWW-Authenticate", "Mcp-Session-Id"],
 )
+app.add_middleware(mcp_server.ChunkedResponses)      # outermost: also for CORS preflights
 
 
 import logging
 log = logging.getLogger("fitsql.web")
 
 
-@app.on_event("startup")
 def on_startup():
     setup_logging()
     THUMBNAILS_DIR.mkdir(parents=True, exist_ok=True)
@@ -123,6 +163,11 @@ def on_startup():
     create_tables()
     _migrate_imagetyp()
     _seed_from_env()
+    if login.enabled():
+        if login.problem():
+            log.error("the app is locked, because its login isn't set up correctly: %s", login.problem())
+        else:
+            log.info("sign-in through %s", config.OIDC_ISSUER)
     log.info("web ready — redis=%s, queue available=%s", config.REDIS_URL, jobqueue.available())
 
 
@@ -352,6 +397,8 @@ def delete_path(path_id: int, db: Session = Depends(get_db)):
     wp = db.query(WatchedPath).filter(WatchedPath.id == path_id).first()
     if not wp:
         raise HTTPException(status_code=404, detail="Path not found")
+    # One statement: deleting through the relationship would load every frame first
+    db.query(FitsFile).filter(FitsFile.watched_path_id == path_id).delete(synchronize_session=False)
     db.delete(wp)
     db.commit()
     return None
@@ -905,10 +952,8 @@ def _obs_datetime(s):
         return np.datetime64("NaT", "ms")
 
 
-# Sequence screening is a per-session pass over all candidates; only run it when
-# the expression uses one of its variables.
-_SEQ_VARS = re.compile(
-    r"\b(star_drop|hfr_rise|empty_rise|spread_rise|flux_drop|dip_rise|transparency|seq_anomaly|seq_ok)\b")
+_SEQ_NAMES = ("star_drop", "hfr_rise", "empty_rise", "spread_rise", "flux_drop", "dip_rise", "transparency",
+              "seq_anomaly", "seq_ok")
 
 
 def _sequence_vars(candidates, dt, variables):
@@ -918,7 +963,7 @@ def _sequence_vars(candidates, dt, variables):
             for obj, flt, c in zip(variables["object"], variables["filter"], candidates)]
     out = seq_engine.screen(
         keys, dt, variables["stars"], variables["hfr"], variables["empty_cells"], variables["bg_spread"],
-        flux=variables["star_flux"], dip=variables.get("bg_dip"),
+        flux=variables["star_flux"], dip=variables["bg_dip"],
         gap_hours=config.SEQ_GAP_HOURS, baseline_frames=config.SEQ_BASELINE_FRAMES,
         star_drop=config.SEQ_STAR_DROP, hfr_rise=config.SEQ_HFR_RISE,
         empty_rise=config.SEQ_EMPTY_RISE, spread_rise=config.SEQ_SPREAD_RISE,
@@ -928,96 +973,148 @@ def _sequence_vars(candidates, dt, variables):
     return out
 
 
-def _evaluate_candidates(candidates, expression: str):
-    """Return boolean approved mask for the candidate list. Empty expr => all True."""
+class _Variables:
+    """Expression variables of the candidates as arrays. Each is built the first time it is
+    looked up: an expression names a few of about 70, and building one costs a pass over
+    every frame."""
+
+    def __init__(self, candidates):
+        self.candidates = candidates
+        self._built = {}
+        computed = {name: getattr(self, f"_{name}") for name in (
+            "path", "hour", "osc", "mono", "rejected", "accepted", "trailed", "good_tracking", "occluded", "satellite",
+            "shadow", "temp_delta", "off_setpoint", "ra", "dec", "pixel_scale", "psf_fwhm_arcsec", "fov_w", "fov_h", "fov")}
+        computed |= {name: (lambda name=name: self.text(name))
+                     for name in ("filter", "imagetyp", "object", "telescop", "instrume", "bayer", "filename")}
+        computed |= {name: (lambda kind=kind: self["imagetyp"] == kind) for name, kind in (
+            ("light", "light frame"), ("dark", "dark frame"), ("flat", "flat frame"), ("bias", "bias frame"))}
+        computed |= {"date": self._date, "date_obs": lambda: self["date"]}
+        computed |= {name: (lambda name=name: self._sequence()[name]) for name in _SEQ_NAMES}
+        self._builders = {name: (lambda col=col: self.column(col.key)) for name, col in QUERY_VARS.items()} | computed
+        self._builders |= {alias: (lambda name=name: self[name]) for alias, name in VAR_ALIASES.items()}
+
+    def __contains__(self, name):
+        return name in self._builders
+
+    def __getitem__(self, name):
+        if name not in self._built:
+            with np.errstate(invalid="ignore"):     # comparing a missing metric (NaN) gives False
+                self._built[name] = self._builders[name]()
+        return self._built[name]
+
+    def unmeasured(self) -> dict:
+        """Metrics looked up so far that some candidates lack: name -> (how many, of how many)."""
+        gaps = {name: int(np.isnan(self._built[name]).sum()) for name in MEASURED if name in self._built}
+        return {name: (n, len(self.candidates)) for name, n in gaps.items() if n}
+
+    def column(self, attr):
+        """A numeric column, None -> NaN."""
+        return np.array([np.nan if v is None else v for v in (getattr(c, attr) for c in self.candidates)], dtype=float)
+
+    def text(self, attr):
+        # Lowercased; the expression is lowercased too -> case-insensitive equality,
+        # e.g. filter == 'h', object == 'ngc 7023', imagetyp == 'light frame'
+        return np.array([(getattr(c, attr) or "").lower() for c in self.candidates], dtype=object)
+
+    def _path(self):
+        # Separators normalized to "/" so one pattern matches container and Windows
+        # paths, e.g. path not like '%/reject%/%'
+        return np.array([(c.path or "").replace("\\", "/").lower() for c in self.candidates], dtype=object)
+
+    def _date(self):
+        # Capture time (DATE-OBS, UTC) as datetime64 (NaT when missing/unparseable),
+        # e.g. date between '2026-05-01' and '2026-05-31'
+        return np.array([_obs_datetime(c.date_obs) for c in self.candidates], dtype="datetime64[ms]")
+
+    def _hour(self):
+        dt = self["date"]                           # fractional UTC hour of day
+        return np.where(np.isnat(dt), np.nan,
+                        (dt - dt.astype("datetime64[D]")).astype("timedelta64[ms]").astype(float) / 3_600_000.0)
+
+    def _osc(self):
+        return np.array([bool(c.bayer) for c in self.candidates], dtype=bool)
+
+    def _mono(self):
+        return ~self["osc"]
+
+    def _rejected(self):
+        return np.array([bool(c.rejected) for c in self.candidates], dtype=bool)
+
+    def _accepted(self):
+        # Explicit grade (0); `rejected` above is 1, unmarked frames are neither
+        return np.array([c.rejected == 0 for c in self.candidates], dtype=bool)
+
+    # Tracking: trail_score above the configured threshold = stars smeared one way.
+    # Not-yet-analyzed frames are neither, like any other missing metric.
+    def _trailed(self):
+        return self["trail_score"] > config.TRAIL_THRESHOLD
+
+    def _good_tracking(self):
+        return self["trail_score"] <= config.TRAIL_THRESHOLD
+
+    def _occluded(self):
+        # Grid screening: too many (nearly) starless cells = something blocks part of the field
+        return self["empty_cells"] > config.OCCLUDED_THRESHOLD
+
+    def _satellite(self):
+        return self["streaks"] > 0
+
+    def _shadow(self):
+        # A soft dark patch in the background: frost or dew on the sensor window / a filter
+        return self["bg_dip"] > config.SHADOW_THRESHOLD
+
+    def _temp_delta(self):
+        # Sensor away from its setpoint: still cooling, cooler maxed out, setpoint changing
+        return self["ccd_temp"] - self["set_temp"]
+
+    def _off_setpoint(self):
+        return np.abs(self["temp_delta"]) > config.SETPOINT_TOLERANCE_C
+
+    def _sequence(self):
+        # Clouds / transients judged against the frame's own session: one pass gives all of them
+        if not hasattr(self, "_screened"):
+            self._screened = _sequence_vars(self.candidates, self["date"], self)
+        return self._screened
+
+    # The plate-solved center/scale is preferred over mount-reported values
+    def _solved_or(self, attr, fallback):
+        solved = self.column(attr)
+        return np.where(np.isfinite(solved), solved, fallback)
+
+    def _ra(self):
+        return self._solved_or("wcs_ra", self.column("ra"))
+
+    def _dec(self):
+        return self._solved_or("wcs_dec", self.column("dec"))
+
+    def _pixel_scale(self):
+        return self._solved_or("wcs_scale", self.column("pixel_scale"))
+
+    def _psf_fwhm_arcsec(self):
+        return self["psf_fwhm"] * self["pixel_scale"]
+
+    # Field of view (deg): use solved fov_w/fov_h when present, else naxis*scale/3600
+    def _fov_w(self):
+        return self._solved_or("fov_w", self["width"] * self["pixel_scale"] / 3600.0)
+
+    def _fov_h(self):
+        return self._solved_or("fov_h", self["height"] * self["pixel_scale"] / 3600.0)
+
+    def _fov(self):
+        return np.fmax(self["fov_w"], self["fov_h"])
+
+
+def _evaluate_candidates(candidates, expression: str, unmeasured=None):
+    """Return boolean approved mask for the candidate list. Empty expr => all True.
+    `unmeasured` (a dict) receives the metrics used that some candidates lack."""
     n = len(candidates)
     if not expression.strip():
         return np.ones(n, dtype=bool)
-
-    def col_array(attr):
-        return np.array(
-            [getattr(c, attr) if getattr(c, attr) is not None else np.nan for c in candidates],
-            dtype=float,
-        )
-
-    # Per-frame variable arrays (None -> NaN)
-    variables = {alias: col_array(col.key) for alias, col in QUERY_VARS.items()}
-
-    # String columns (lowercased; the expression is lowercased too -> case-insensitive
-    # equality, e.g. filter == 'h', object == 'ngc 7023', imagetyp == 'light frame')
-    def str_array(attr):
-        return np.array([(getattr(c, attr) or "").lower() for c in candidates], dtype=object)
-    for name in ("filter", "imagetyp", "object", "telescop", "instrume", "bayer", "filename"):
-        variables[name] = str_array(name)
-    # Path with separators normalized to "/" so one pattern matches container and
-    # Windows paths, e.g. path not like '%/reject%/%'
-    variables["path"] = np.array(
-        [(c.path or "").replace("\\", "/").lower() for c in candidates], dtype=object)
-
-    # Capture time (DATE-OBS, UTC) as datetime64 (NaT when missing/unparseable),
-    # e.g. date between '2026-05-01' and '2026-05-31', plus fractional UTC hour of day
-    dt = np.array([_obs_datetime(c.date_obs) for c in candidates], dtype="datetime64[ms]")
-    variables["date"] = variables["date_obs"] = dt
-    variables["hour"] = np.where(
-        np.isnat(dt), np.nan,
-        (dt - dt.astype("datetime64[D]")).astype("timedelta64[ms]").astype(float) / 3_600_000.0)
-
-    # Convenience booleans
-    it = variables["imagetyp"]
-    variables["light"] = (it == "light frame")
-    variables["dark"] = (it == "dark frame")
-    variables["flat"] = (it == "flat frame")
-    variables["bias"] = (it == "bias frame")
-    has_bayer = np.array([bool(getattr(c, "bayer")) for c in candidates])
-    variables["osc"] = has_bayer
-    variables["mono"] = ~has_bayer
-    variables["rejected"] = np.array([bool(getattr(c, "rejected")) for c in candidates])
-    # Tracking: trail_score above the configured threshold = stars smeared one way.
-    # Not-yet-analyzed frames are neither, like any other missing metric.
-    with np.errstate(invalid="ignore"):
-        variables["trailed"] = variables["trail_score"] > config.TRAIL_THRESHOLD
-        variables["good_tracking"] = variables["trail_score"] <= config.TRAIL_THRESHOLD
-        # Grid screening: too many (nearly) starless cells = something blocks part of the field
-        variables["occluded"] = variables["empty_cells"] > config.OCCLUDED_THRESHOLD
-        variables["satellite"] = variables["streaks"] > 0
-        # A soft dark patch in the background: frost or dew on the sensor window / a filter
-        variables["shadow"] = variables["bg_dip"] > config.SHADOW_THRESHOLD
-        # Sensor away from its setpoint: still cooling, cooler maxed out, setpoint changing
-        variables["temp_delta"] = variables["ccd_temp"] - variables["set_temp"]
-        variables["off_setpoint"] = np.abs(variables["temp_delta"]) > config.SETPOINT_TOLERANCE_C
-    # Explicit grade (0); `rejected` above is 1, unmarked frames are neither
-    variables["accepted"] = np.array([getattr(c, "rejected") == 0 for c in candidates], dtype=bool)
-    # Clouds / transients judged against the frame's own session
-    if _SEQ_VARS.search(expression.lower()):
-        variables.update(_sequence_vars(candidates, dt, variables))
-
-    # Prefer the plate-solved center/scale over mount-reported values when available
-    wcs_ra = col_array("wcs_ra")
-    wcs_dec = col_array("wcs_dec")
-    ra_arr = np.where(np.isfinite(wcs_ra), wcs_ra, variables["ra"])
-    dec_arr = np.where(np.isfinite(wcs_dec), wcs_dec, variables["dec"])
-    variables["ra"] = ra_arr
-    variables["dec"] = dec_arr
-    # Effective pixel scale: solved scale wins, else header-derived
-    eff_scale = np.where(np.isfinite(variables["wcs_scale"]), variables["wcs_scale"], variables["pixel_scale"])
-    variables["pixel_scale"] = eff_scale
-    variables["psf_fwhm_arcsec"] = variables["psf_fwhm"] * eff_scale
-
-    # Field of view (deg): use solved fov_w/fov_h when present, else naxis*scale/3600
-    stored_fov_w = col_array("fov_w")
-    stored_fov_h = col_array("fov_h")
-    derived_fov_w = variables["width"] * eff_scale / 3600.0
-    derived_fov_h = variables["height"] * eff_scale / 3600.0
-    fov_w = np.where(np.isfinite(stored_fov_w), stored_fov_w, derived_fov_w)
-    fov_h = np.where(np.isfinite(stored_fov_h), stored_fov_h, derived_fov_h)
-    variables["fov_w"] = fov_w
-    variables["fov_h"] = fov_h
-    variables["fov"] = np.fmax(fov_w, fov_h)
-    rotation = variables["wcs_rotation"]  # NaN when unsolved
+    variables = _Variables(candidates)
 
     def _angsep(ra0, dec0):
         # Haversine angular separation (deg) from each frame center to (ra0, dec0)
-        r1, d1 = np.radians(ra_arr), np.radians(dec_arr)
+        r1, d1 = np.radians(variables["ra"]), np.radians(variables["dec"])
         r2, d2 = np.radians(float(ra0)), np.radians(float(dec0))
         a = np.sin((d2 - d1) / 2) ** 2 + np.cos(d1) * np.cos(d2) * np.sin((r2 - r1) / 2) ** 2
         return np.degrees(2 * np.arcsin(np.sqrt(np.clip(a, 0, 1))))
@@ -1025,16 +1122,20 @@ def _evaluate_candidates(candidates, expression: str):
     def _contains(ra0, dec0):
         # Rotation-aware FOV-box test in the tangent plane. Uses solved rotation
         # when available (unsolved frames assume 0 = axis-aligned).
-        dra = (((float(ra0) - ra_arr + 180.0) % 360.0) - 180.0) * np.cos(np.radians(dec_arr))
+        dec_arr, rotation = variables["dec"], variables["wcs_rotation"]
+        dra = (((float(ra0) - variables["ra"] + 180.0) % 360.0) - 180.0) * np.cos(np.radians(dec_arr))
         ddec = float(dec0) - dec_arr
         rot = np.radians(np.where(np.isfinite(rotation), rotation, 0.0))
         x = dra * np.cos(rot) + ddec * np.sin(rot)
         y = -dra * np.sin(rot) + ddec * np.cos(rot)
-        return (np.abs(x) <= fov_w / 2.0) & (np.abs(y) <= fov_h / 2.0)
+        return (np.abs(x) <= variables["fov_w"] / 2.0) & (np.abs(y) <= variables["fov_h"] / 2.0)
 
     extra = {"angsep": _angsep, "contains": _contains}
     # Backslashes only appear in path patterns; fold them to "/" to match `path` above
-    return expr_engine.evaluate(expression.lower().replace("\\", "/"), variables, n, extra_funcs=extra)
+    mask = expr_engine.evaluate(expression.lower().replace("\\", "/"), variables, n, extra_funcs=extra)
+    if unmeasured is not None:
+        unmeasured |= variables.unmeasured()
+    return mask
 
 
 def _facets(approved):
@@ -1363,19 +1464,23 @@ def export_xpsm(body: QueryRequest, ref: str = Query("max_fov"), db: Session = D
 
 
 # ── User-defined targets (spatial matching) ───────────────────────────────────
-def frames_for_target(db, ra0, dec0, radius_deg=None):
+def _positioned_lights(db):
+    """Light frames with a known position, as rows of the columns target matching needs."""
+    return (_lights(db).with_entities(*EVAL_COLUMNS)
+            .filter(func.coalesce(FitsFile.wcs_ra, FitsFile.ra).isnot(None))
+            .filter(func.coalesce(FitsFile.wcs_dec, FitsFile.dec).isnot(None))
+            .all())
+
+
+def frames_for_target(db, ra0, dec0, radius_deg=None, rows=None):
     """
     Light frames whose field of view covers (ra0, dec0) — rotation-aware, using the
     plate-solved centre when available. With radius_deg, also include frames whose
     centre lies within that radius (target larger than / overlapping the frame).
+    `rows` (from _positioned_lights) saves reading them again for every target.
     """
-    rows = (db.query(FitsFile)
-            .filter(FitsFile.imagetyp == "Light Frame")
-            .filter(FitsFile.index_error.is_(None))
-            .all())
-    rows = [r for r in rows
-            if (r.wcs_ra is not None or r.ra is not None)
-            and (r.wcs_dec is not None or r.dec is not None)]
+    if rows is None:
+        rows = _positioned_lights(db)
     if not rows:
         return []
 
@@ -1435,6 +1540,45 @@ def _rollup(frames):
     }
 
 
+def night_breakdown(frames):
+    """Integration and average quality per night and filter, newest night first."""
+    nights = {}
+    for f in frames:
+        n = (f.date_obs or "Unknown")[:10]
+        e = nights.setdefault(n, {"night": n, "frames": 0, "integration_sec": 0.0,
+                                  "telescop": f.telescop, "instrume": f.instrume,
+                                  "moon_illum": f.moon_illum, "_by_filter": {}})
+        e["frames"] += 1
+        e["integration_sec"] += float(f.exptime or 0)
+        fe = e["_by_filter"].setdefault(f.filter or "—",
+                                        {"filter": f.filter or "—", "frames": 0,
+                                         "integration_sec": 0.0, "_hfr": [], "_ecc": [],
+                                         "_q": [], "_alt": []})
+        fe["frames"] += 1
+        fe["integration_sec"] += float(f.exptime or 0)
+        for key, val in (("_hfr", f.median_hfr), ("_ecc", f.eccentricity),
+                         ("_q", f.quality_score), ("_alt", f.altitude)):
+            if val is not None:
+                fe[key].append(val)
+
+    def avg(v, nd):
+        return round(sum(v) / len(v), nd) if v else None
+
+    night_list = []
+    for e in nights.values():
+        e["filters"] = []
+        for fe in e.pop("_by_filter").values():
+            e["filters"].append({
+                "filter": fe["filter"], "frames": fe["frames"],
+                "integration_sec": fe["integration_sec"],
+                "avg_hfr": avg(fe["_hfr"], 2), "avg_eccentricity": avg(fe["_ecc"], 3),
+                "avg_quality": avg(fe["_q"], 1), "avg_altitude": avg(fe["_alt"], 1),
+            })
+        night_list.append(e)
+    night_list.sort(key=lambda x: x["night"], reverse=True)
+    return night_list
+
+
 class TargetBody(BaseModel):
     name: str
     ra: float
@@ -1452,10 +1596,12 @@ def _target_dict(t):
 def list_user_targets(rollup: bool = Query(True), db: Session = Depends(get_db)):
     """User-defined targets, each with a spatially-matched frame rollup."""
     out = []
-    for t in db.query(Target).order_by(Target.name).all():
+    targets = db.query(Target).order_by(Target.name).all()
+    rows = _positioned_lights(db) if rollup and targets else []
+    for t in targets:
         d = _target_dict(t)
         if rollup:
-            d.update(_rollup(frames_for_target(db, t.ra, t.dec, t.radius_deg)))
+            d.update(_rollup(frames_for_target(db, t.ra, t.dec, t.radius_deg, rows)))
         out.append(d)
     if rollup:
         out.sort(key=lambda x: -x.get("integration_sec", 0))
@@ -1519,41 +1665,7 @@ def user_target_detail(tid: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Not found")
     frames = frames_for_target(db, t.ra, t.dec, t.radius_deg)
 
-    nights = {}
-    for f in frames:
-        n = (f.date_obs or "Unknown")[:10]
-        e = nights.setdefault(n, {"night": n, "frames": 0, "integration_sec": 0.0,
-                                  "telescop": f.telescop, "instrume": f.instrume,
-                                  "moon_illum": f.moon_illum, "_by_filter": {}})
-        e["frames"] += 1
-        e["integration_sec"] += float(f.exptime or 0)
-        fe = e["_by_filter"].setdefault(f.filter or "—",
-                                        {"filter": f.filter or "—", "frames": 0,
-                                         "integration_sec": 0.0, "_hfr": [], "_ecc": [],
-                                         "_q": [], "_alt": []})
-        fe["frames"] += 1
-        fe["integration_sec"] += float(f.exptime or 0)
-        for key, val in (("_hfr", f.median_hfr), ("_ecc", f.eccentricity),
-                         ("_q", f.quality_score), ("_alt", f.altitude)):
-            if val is not None:
-                fe[key].append(val)
-
-    def avg(v, nd):
-        return round(sum(v) / len(v), nd) if v else None
-
-    night_list = []
-    for e in nights.values():
-        e["filters"] = []
-        for fe in e.pop("_by_filter").values():
-            e["filters"].append({
-                "filter": fe["filter"], "frames": fe["frames"],
-                "integration_sec": fe["integration_sec"],
-                "avg_hfr": avg(fe["_hfr"], 2), "avg_eccentricity": avg(fe["_ecc"], 3),
-                "avg_quality": avg(fe["_q"], 1), "avg_altitude": avg(fe["_alt"], 1),
-            })
-        night_list.append(e)
-    night_list.sort(key=lambda x: x["night"], reverse=True)
-
+    night_list = night_breakdown(frames)
     return {**_target_dict(t), **_rollup(frames), "nights": night_list,
             "night_count": len(night_list)}
 
@@ -1750,31 +1862,44 @@ def list_sessions(db: Session = Depends(get_db)):
 @app.get("/api/calibration")
 def calibration_coverage(db: Session = Depends(get_db)):
     """Light setups vs the darks / flats / bias in the catalog (see calibration.py)."""
+    return calibration_report(db)
+
+
+def calibration_report(db, cameras=None):
     import calibration
     rows = (db.query(FitsFile.imagetyp, FitsFile.instrume, FitsFile.filter, FitsFile.xbinning,
                      FitsFile.gain, FitsFile.offset, FitsFile.exptime, FitsFile.ccd_temp,
                      FitsFile.date_obs, FitsFile.object)
             .filter(FitsFile.index_error.is_(None))
-            .filter(FitsFile.imagetyp.in_(calibration.FRAME_TYPES))
-            .all())
+            .filter(FitsFile.imagetyp.in_(calibration.FRAME_TYPES)))
+    if cameras is not None:
+        rows = rows.filter(FitsFile.instrume.in_(cameras))
     return calibration.report(rows, config.CAL_TEMP_TOLERANCE, config.CAL_FLAT_MAX_DAYS)
 
 
 # ── Routes: Prune ─────────────────────────────────────────────────────────────
+def missing_files(db):
+    """Catalog rows (id, path, thumbnail, watched_path_id) whose file is no longer on disk."""
+    rows = db.query(FitsFile.id, FitsFile.path, FitsFile.thumbnail, FitsFile.watched_path_id).all()
+    return [f for f in rows if not os.path.exists(f.path)]
+
+
+def forget_files(db, rows):
+    """Drop catalog rows with their thumbnails and previews. The image files aren't touched."""
+    for f in rows:
+        if f.thumbnail:
+            (THUMBNAILS_DIR / f.thumbnail).unlink(missing_ok=True)
+        for preview in config.PREVIEWS_DIR.glob(f"{f.id}-*.jpg"):
+            preview.unlink(missing_ok=True)
+        db.query(FitsFile).filter(FitsFile.id == f.id).delete()
+    db.commit()
+    return len(rows)
+
+
 @app.post("/api/prune")
 def prune_missing(db: Session = Depends(get_db)):
     """Remove DB rows (and thumbnails) for files no longer on disk."""
-    removed = 0
-    for f in db.query(FitsFile.id, FitsFile.path, FitsFile.thumbnail).all():
-        if not os.path.exists(f.path):
-            if f.thumbnail:
-                (THUMBNAILS_DIR / f.thumbnail).unlink(missing_ok=True)
-            for preview in config.PREVIEWS_DIR.glob(f"{f.id}-*.jpg"):
-                preview.unlink(missing_ok=True)
-            db.query(FitsFile).filter(FitsFile.id == f.id).delete()
-            removed += 1
-    db.commit()
-    return {"removed": removed}
+    return {"removed": forget_files(db, missing_files(db))}
 
 
 # ── Routes: Reset ─────────────────────────────────────────────────────────────
@@ -1842,12 +1967,17 @@ def get_stats(db: Session = Depends(get_db)):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "data_dir": str(config.DATA_DIR)}
+    return {"ok": True} if login.enabled() else {"ok": True, "data_dir": str(config.DATA_DIR)}
 
 
 # ── Public read-only API (/api/v1, own docs at /api/v1/docs) ──────────────────
 from public_api import public_app  # noqa: E402
 app.mount("/api/v1", public_app)
+
+
+# ── MCP server (/mcp, its sign-in endpoints, and /api/mcp for Settings) ───────
+mcp_server.install(app)
+app.include_router(login.router)
 
 
 # ── Frontend (production/container) ───────────────────────────────────────────

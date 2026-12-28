@@ -14,6 +14,29 @@ x-app: &app
     - BROWSE_ROOTS=/mnt
     # Keys for the read-only public API at /api/v1 (empty = no key required)
     - PUBLIC_API_KEYS=${PUBLIC_API_KEYS:-}
+    # Login through Pocket ID or another OpenID Connect provider (off when empty; see LOGIN.md)
+    - APP_URL=${APP_URL:-}
+    - OIDC_ISSUER=${OIDC_ISSUER:-}
+    - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-}
+    - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
+    - OIDC_ALLOWED_GROUPS=${OIDC_ALLOWED_GROUPS:-}
+    - OIDC_NAME=${OIDC_NAME:-}
+    - OIDC_SCOPES=${OIDC_SCOPES:-}
+    - OIDC_SESSION_DAYS=${OIDC_SESSION_DAYS:-}
+    # AI assistants at /mcp (all optional, most also settable in the UI; see MCP.md)
+    - MCP_ENABLED=${MCP_ENABLED:-true}
+    - MCP_READ_ONLY=${MCP_READ_ONLY:-false}
+    - MCP_TOKENS=${MCP_TOKENS:-}
+    - MCP_READ_TOKENS=${MCP_READ_TOKENS:-}
+    - MCP_PUBLIC_URL=${MCP_PUBLIC_URL:-}
+    - MCP_PASSWORD=${MCP_PASSWORD:-}
+    - MCP_UI_URL=${MCP_UI_URL:-}
+    - MCP_PUBLIC_UI=${MCP_PUBLIC_UI:-}
+    - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
+    - MCP_ACCESS_TOKEN_MINUTES=${MCP_ACCESS_TOKEN_MINUTES:-}
+    - MCP_REFRESH_TOKEN_DAYS=${MCP_REFRESH_TOKEN_DAYS:-}
+    - MCP_RATE_LIMIT=${MCP_RATE_LIMIT:-}
+    - MCP_MAX_CONCURRENCY=${MCP_MAX_CONCURRENCY:-}
     # Optional default site / export rewrite (also settable in the UI):
     # - SITE_LAT=37.5
     # - SITE_LON=-122.0

@@ -46,6 +46,8 @@ def _isnan(a):
     a = np.asarray(a)
     if np.issubdtype(a.dtype, np.datetime64):
         return np.isnat(a)
+    if a.dtype == object:                    # text columns hold "" for a missing value
+        return np.array([v is None or v == "" for v in a], dtype=bool)
     return np.isnan(a.astype(float))
 
 
@@ -85,7 +87,15 @@ def _between(x, lo, hi):
 
 def _like_regex(pattern: str):
     # SQL LIKE: % = any run of chars, _ = one char; everything else literal
-    rx = "".join(".*" if ch == "%" else "." if ch == "_" else re.escape(ch) for ch in pattern)
+    return wildcard_regex(["".join("." if ch == "_" else re.escape(ch) for ch in part) for part in pattern.split("%")])
+
+
+def wildcard_regex(parts):
+    """Regex for the fixed `parts` (themselves regexes) with any text between them. Each part
+    is taken at its first position for good (atomic groups), which finds the same matches as
+    `.*` but can't be made to backtrack for minutes by a pattern with many wildcards."""
+    first, *middle, last = parts if len(parts) > 1 else [*parts, None]
+    rx = first if last is None else first + "".join(f"(?>.*?{p})" for p in middle if p) + ".*" + last
     return re.compile(rx, re.IGNORECASE | re.DOTALL)
 
 
@@ -107,8 +117,8 @@ FUNCS = {
     "avg": np.nanmean,
     "std": np.nanstd,
     "sigma": np.nanstd,
-    "min": np.nanmin,
-    "max": np.nanmax,
+    "min": lambda a: np.nanmin(a) if np.size(a) else np.nan,
+    "max": lambda a: np.nanmax(a) if np.size(a) else np.nan,
     "sum": np.nansum,
     "count": lambda a: float(np.sum(np.isfinite(np.asarray(a, dtype=float)))),
     "mad": _mad,
@@ -127,6 +137,16 @@ FUNCS = {
     # SQL-style pattern match on string columns: like(path, '%reject%')
     "like": _like,
 }
+
+_TEXT_FUNCS = {"like", "between", "min", "max", "isnan", "missing", "present"}
+
+
+def _numeric(what, *values):
+    """Text only gets compared and matched. Adding, summing or %-formatting it could build
+    gigabytes of text from a short expression."""
+    if any(np.asarray(v).dtype.kind in "OU" for v in values):
+        raise ExpressionError(f"{what} works on numbers only")
+
 
 _BINOPS = {
     ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
@@ -147,7 +167,7 @@ _STRING = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*\""""
 # Infix SQL sugar: `path like '%x%'` / `path not like '%x%'` -> like(path, '%x%')
 _INFIX_LIKE = re.compile(rf"\b([A-Za-z_]\w*)\s+(not\s+)?like\s+({_STRING})", re.IGNORECASE)
 # Infix `x [not] between LIT and LIT` (literal bounds; use between() for computed ones)
-_LITERAL = rf"{_STRING}|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+_LITERAL = rf"{_STRING}|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 _INFIX_BETWEEN = re.compile(
     rf"\b([A-Za-z_]\w*)\s+(not\s+)?between\s+({_LITERAL})(?:\s+and\s+|\s*&&\s*)({_LITERAL})", re.IGNORECASE)
 
@@ -217,7 +237,9 @@ class _Evaluator:
             op = _BINOPS.get(type(node.op))
             if op is None:
                 raise ExpressionError(f"Unsupported operator: {type(node.op).__name__}")
-            return op(self.eval(node.left), self.eval(node.right))
+            left, right = self.eval(node.left), self.eval(node.right)
+            _numeric("Arithmetic", left, right)
+            return op(left, right)
 
         if isinstance(node, ast.Compare):
             left = self.eval(node.left)
@@ -240,6 +262,8 @@ class _Evaluator:
             if fn is None:
                 raise ExpressionError(f"Unknown function: {fname}")
             args = [self.eval(a) for a in node.args]
+            if fname not in _TEXT_FUNCS:
+                _numeric(f"{fname}()", *args)
             return fn(*args)
 
         if isinstance(node, ast.Name):
@@ -268,9 +292,9 @@ def evaluate(expression: str, variables: dict, n: int, extra_funcs: dict = None)
     """
     expr = _preprocess(expression).strip()
     try:
-        tree = ast.parse(expr, mode="eval")
+        tree = ast.parse(f"({expr}\n)", mode="eval")      # in brackets it may span several lines
     except SyntaxError as e:
-        raise ExpressionError(f"Syntax error: {e.msg}")
+        raise ExpressionError(f"Syntax error: {e.msg.split('. Perhaps')[0]}")       # guesses about Python
 
     funcs = dict(FUNCS)
     if extra_funcs:

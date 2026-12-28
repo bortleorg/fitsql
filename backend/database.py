@@ -175,6 +175,76 @@ class AppConfig(Base):
     value = Column(String, nullable=True)
 
 
+class McpToken(Base):
+    """An access token created in Settings for an MCP client. Only its hash is stored."""
+    __tablename__ = "mcp_tokens"
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String, nullable=False)
+    token_hash = Column(String, unique=True, nullable=False)
+    hint = Column(String, nullable=False)               # first characters, to tell tokens apart
+    scope = Column(String, nullable=False)              # space-separated
+    created_at = Column(DateTime, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=True)
+    last_used_at = Column(DateTime, nullable=True)
+
+
+class OAuthClient(Base):
+    """An app known to the MCP sign-in: self-registered, or described by a metadata document."""
+    __tablename__ = "mcp_oauth_clients"
+
+    client_id = Column(String, primary_key=True)
+    name = Column(String, nullable=False)
+    redirect_uris = Column(Text, nullable=False)        # JSON list
+    auth_method = Column(String, nullable=False)        # none | client_secret_post | client_secret_basic
+    secret_hash = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    approved_at = Column(DateTime, nullable=True)       # first approval; never-approved clients are pruned
+
+
+class OAuthGrant(Base):
+    """One approved connection: what the owner allowed an app to do."""
+    __tablename__ = "mcp_oauth_grants"
+    # Ids are never reused, so a token left over from a deleted grant can't join a later one
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    id = Column(Integer, primary_key=True)
+    client_id = Column(String, nullable=False, index=True)
+    client_name = Column(String, nullable=False)
+    redirect_host = Column(String, nullable=False)
+    scope = Column(String, nullable=False)
+    resource = Column(String, nullable=False)           # the /mcp URL the tokens are for
+    created_at = Column(DateTime, default=datetime.utcnow)
+    last_used_at = Column(DateTime, nullable=True)
+
+
+class OAuthToken(Base):
+    """Authorization codes, access tokens and refresh tokens of a grant (hashes only)."""
+    __tablename__ = "mcp_oauth_tokens"
+
+    token_hash = Column(String, primary_key=True)
+    kind = Column(String, nullable=False)               # code | access | refresh
+    grant_id = Column(Integer, nullable=False, index=True)
+    scope = Column(String, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    used_at = Column(DateTime, nullable=True)           # code redeemed / refresh token rotated
+    code_challenge = Column(String, nullable=True)      # codes only
+    redirect_uri = Column(String, nullable=True)        # codes only
+
+
+class LoginSession(Base):
+    """Someone signed in to the web UI (OpenID Connect). Only the cookie's hash is stored."""
+    __tablename__ = "login_sessions"
+
+    token_hash = Column(String, primary_key=True)
+    subject = Column(String, nullable=False)            # the provider's id for the user
+    name = Column(String, nullable=False)
+    groups = Column(Text, nullable=False)               # JSON, checked against OIDC_ALLOWED_GROUPS on use
+    provider = Column(String, nullable=False)           # issuer and client the session came from
+    created_at = Column(DateTime, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False, index=True)
+
+
 def get_config(db, key, default=None):
     row = db.query(AppConfig).filter(AppConfig.key == key).first()
     return row.value if row else default

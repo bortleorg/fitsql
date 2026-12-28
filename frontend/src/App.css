@@ -221,6 +221,7 @@ button:disabled { cursor: not-allowed; }
 
 /* ── Form controls ────────────────────────────────────────────────────────── */
 input[type="text"],
+input[type="password"],
 input[type="number"],
 input[type="date"],
 input[type="search"],
@@ -297,6 +298,7 @@ input[type="checkbox"] {
 .checkbox:hover { color: var(--text); }
 
 .form-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.form-row > .grow,
 .form-row > input[type="text"] { flex: 1; min-width: 200px; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
 .form-grid-wide { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
@@ -391,6 +393,24 @@ input[type="checkbox"] {
 }
 .queue-status:hover { background: var(--surface-3); color: var(--text); }
 .queue-status small { display: block; font-size: 11px; color: var(--muted); }
+
+.login { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
+.login-card {
+  width: 100%;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 32px 24px;
+  text-align: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.login-card h1 { font-size: 20px; margin: 0; }
+.login-card .brand-mark { width: 44px; height: 44px; border-radius: 12px; }
+.login-card .btn-primary { width: 100%; justify-content: center; margin-top: 8px; text-decoration: none; }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--muted); }
 .dot-idle { background: var(--success); }
@@ -1629,6 +1649,10 @@ input[type="checkbox"] {
 .status-text.ok { color: var(--success); }
 .status-text.bad { color: var(--danger); }
 
+.copy-field { display: flex; align-items: flex-start; gap: 6px; padding: 4px 4px 4px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+.copy-field > :is(code, pre) { flex: 1; min-width: 0; margin: 0; padding: 5px 0; font-family: var(--font-mono, monospace); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; background: none; border: none; color: var(--text); }
+.steps { margin: 0; padding-left: 20px; font-size: 12.5px; line-height: 1.7; color: var(--text-2, var(--muted)); }
+
 .list-frame { display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); }
 .list-row {
   display: flex;
@@ -1680,6 +1704,10 @@ input[type="checkbox"] {
 .queue-state.active { color: var(--accent); }
 
 .sub-heading { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+.settings-part > .sub-heading { margin-bottom: 0; }
+.settings-part > .stack-sm > .segmented { flex-wrap: wrap; align-self: flex-start; height: auto; }
+.settings-part .list-row .db-info { min-width: 0; }
+.settings-part + .settings-part { margin-top: 4px; padding-top: 16px; border-top: 1px solid var(--border); }
 
 .reset-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .reset-row input { flex: 1; min-width: 220px; font-family: var(--font-mono); font-size: 12.5px; }

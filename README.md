@@ -17,7 +17,7 @@ Formats: FITS (`.fit`, `.fits`, `.fts`) and XISF (`.xisf`, from PixInsight or N.
 
 ### Prerequisites
 
-- Python 3.10+
+- Python 3.11+
 - Node.js 18+
 
 ---
@@ -66,6 +66,21 @@ The UI will be at `http://localhost:5173`.
 2. Go to **Settings** → add one or more folder paths containing your FITS files
 3. Click **Scan All Paths** — the backend walks each folder recursively, indexes headers, and generates thumbnails
 4. Go to **Catalog** to browse and filter your files
+
+---
+
+## Login
+
+fitsql has no login by default. It can use an OpenID Connect provider such as Pocket ID, which
+signs you in with a passkey: see [LOGIN.md](LOGIN.md).
+
+---
+
+## AI assistants (MCP)
+
+Claude, ChatGPT, Open WebUI and other assistants can search, view and, if you allow it, grade
+and organize your catalog through the built-in MCP server at `/mcp`. It takes access tokens and
+OAuth sign-in; set it up in **Settings → AI assistants**. See [MCP.md](MCP.md).
 
 ---
 
@@ -148,6 +163,10 @@ fitsql/
 ├── backend/
 │   ├── main.py          # FastAPI app + all routes
 │   ├── database.py      # SQLAlchemy models
+│   ├── public_api.py    # Read-only API at /api/v1
+│   ├── mcp_server.py    # MCP endpoint for AI assistants (see MCP.md)
+│   ├── mcp_tools.py     # … its tools
+│   ├── mcp_auth.py      # … tokens, OAuth and settings
 │   ├── scanner.py       # FITS indexing, thumbnail generation, star detection
 │   ├── requirements.txt
 │   ├── fitsql.db        # Created on first run
