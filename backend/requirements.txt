@@ -11,4 +11,5 @@ python-multipart
 redis
 seiza==0.73.4    # plate solver; pinned, releases are frequent
 idna>=3.6           # international host names as browsers send them
+pyjwt[crypto]>=2.10.1    # checks ID tokens (login)
 mcp>=2.4.1,<2.5    # MCP server (/mcp); needs Python 3.11+

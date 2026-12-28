@@ -43,9 +43,10 @@ const CLIENTS = [
 function Instructions({ mcp, token }) {
   const [client, setClient] = useState('claude')
   const secret = token || 'YOUR_TOKEN'
+  const proof = mcp.login ? `sign in with ${mcp.login}` : 'enter the connection password'
   const cloud = mcp.sign_in_ready
     ? null
-    : <Alert tone="info">This app connects from the internet and signs in: set a public address and a connection password above first.</Alert>
+    : <Alert tone="info">This app connects from the internet and signs in: set a public address{!mcp.login && ' and a connection password'} above first.</Alert>
   const claudeLink = 'https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=fitsql'
     + `&connectorUrl=${encodeURIComponent(mcp.url)}`
 
@@ -63,7 +64,7 @@ function Instructions({ mcp, token }) {
           <li>In Claude, open <b>Customize → Connectors</b> and add a custom connector
             {mcp.sign_in_ready && <> (<a href={claudeLink} target="_blank" rel="noreferrer">open it filled in</a>)</>}.</li>
           <li>Enter the address below, then press <b>Connect</b>.</li>
-          <li>Choose what Claude may do and enter the connection password.</li>
+          <li>On the fitsql page that opens, {proof} and choose what Claude may do.</li>
         </ol>
         <CopyField label="server address" value={mcp.url} />
       </>}
@@ -72,7 +73,7 @@ function Instructions({ mcp, token }) {
         <ol className="steps">
           <li>In ChatGPT on the web, open <b>Plugins</b>, press <b>+</b> and choose <b>Add custom MCP server</b>. This needs a Plus, Pro, Business or Enterprise plan.</li>
           <li>Enter the address below and choose <b>OAuth</b>.</li>
-          <li>Sign in with the connection password and choose what ChatGPT may do.</li>
+          <li>On the fitsql page that opens, {proof} and choose what ChatGPT may do.</li>
           <li>Install the plugin, start a new chat, type <b>@</b> and select fitsql.</li>
         </ol>
         <CopyField label="server address" value={mcp.url} />
@@ -261,21 +262,26 @@ export default function AssistantsCard({ id }) {
             <div className="sub-heading">Sign-in for Claude and ChatGPT</div>
             <p className="help-text">
               These connect from the internet, so they need an https address that reaches this server, for example through a
-              Cloudflare Tunnel or your reverse proxy. Anyone can open that address, so each app must be approved with the
-              connection password.
+              Cloudflare Tunnel or your reverse proxy. Anyone can open that address, so each app must be approved{' '}
+              {mcp.login ? `by someone signed in with ${mcp.login}.` : 'with the connection password.'}
             </p>
             <div className="field">
               <label htmlFor="mcp-public">Public address</label>
               <input id="mcp-public" type="text" placeholder="https://fits.example.com" value={form.public_url}
                      disabled={fixed('public_url')} onChange={e => setPublicUrl(e.target.value)} />
               {fixed('public_url') && <span className="field-hint">Set by MCP_PUBLIC_URL.</span>}
+              {mcp.login && form.public_url.trim() && (
+                <span className="field-hint">
+                  Where you registered fitsql for {mcp.login}, also allow the callback URL <code>{form.public_url.trim().replace(/\/+$/, '')}/auth/callback</code>
+                </span>
+              )}
             </div>
             <label className="checkbox">
               <input type="checkbox" checked={form.public_ui} disabled={fixed('public_ui')}
                      onChange={e => setPublicUi(e.target.checked)} />
               Also serve the web UI at the public address
             </label>
-            {form.public_ui && (
+            {form.public_ui && !mcp.login && (
               <Alert tone="warning">The web UI and its API have no login. Turn this on only if something else, such as Cloudflare Access, protects them.</Alert>
             )}
             {(form.public_url || form.ui_url) && (
@@ -293,7 +299,7 @@ export default function AssistantsCard({ id }) {
             <div className="row">
               <button className="btn-secondary" onClick={saveSettings} disabled={busy || !changed}>Save address settings</button>
             </div>
-            <form className="field" onSubmit={savePassword}>
+            {!mcp.login && <form className="field" onSubmit={savePassword}>
               <label htmlFor="mcp-password">Connection password</label>
               {mcp.password === 'environment' ? <span className="field-hint">Set by MCP_PASSWORD.</span> : (
                 <div className="form-row">
@@ -304,7 +310,7 @@ export default function AssistantsCard({ id }) {
                   {mcp.password && <button type="button" className="btn-ghost" onClick={removePassword} disabled={busy}>Remove</button>}
                 </div>
               )}
-            </form>
+            </form>}
             {mcp.connections.length > 0 && (
               <div className="list-frame">
                 {mcp.connections.map(c => (

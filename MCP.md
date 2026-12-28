@@ -61,7 +61,7 @@ makes the connection, so from a container use an address that works there, not `
 
 These connect from their own servers, so fitsql needs a public `https` address on port 443
 (see [Making it reachable](#making-it-reachable)). In Settings, set the **public address**
-and a **connection password**. Then:
+and a **connection password** (not needed when fitsql has a [login](LOGIN.md)). Then:
 
 - **Claude**: Customize → Connectors → add a custom connector with `https://fits.example.com/mcp`, and connect.
 - **ChatGPT** (web; Plus, Pro, Business or Enterprise): Plugins → **+** → *Add custom MCP server*,
@@ -72,12 +72,13 @@ and a **connection password**. Then:
 Also set the **web UI address**, the one you open fitsql at yourself: links in answers point there.
 
 Both apps open a fitsql page where you choose *Read only* or *Read and make changes* and type
-the connection password. Connected apps are listed in Settings, where you can disconnect them.
+the connection password, or sign in. Connected apps are listed in Settings, where you can disconnect them.
 
 ## Making it reachable
 
 > [!WARNING]
-> The fitsql web UI and its API have no login. Publish only the paths below, never the whole port.
+> Unless you set up a [login](LOGIN.md), the fitsql web UI and its API have none. Publish only the
+> paths below, never the whole port.
 
 ```
 /mcp
@@ -87,6 +88,7 @@ the connection password. Connected apps are listed in Settings, where you can di
 /register
 /revoke
 /.well-known/oauth-*
+/auth/*                (only with a login)
 ```
 
 As a safety net, fitsql answers everything else with 404 when a request comes in for the
@@ -99,7 +101,7 @@ in the proxy.
 ```yaml
 ingress:
   - hostname: fits.example.com
-    path: ^/(mcp/?|mcp/exports/.*|authorize|token|register|revoke|\.well-known/oauth-.*)$
+    path: ^/(mcp/?|mcp/exports/.*|authorize|token|register|revoke|\.well-known/oauth-.*|auth/.*)$
     service: http://localhost:8400
   - service: http_status:404
 ```
@@ -108,7 +110,7 @@ ingress:
 
 ```
 fits.example.com {
-    @mcp path /mcp /mcp/ /mcp/exports/* /authorize /token /register /revoke /.well-known/oauth-*
+    @mcp path /mcp /mcp/ /mcp/exports/* /authorize /token /register /revoke /.well-known/oauth-* /auth/*
     handle @mcp {
         reverse_proxy nas.local:8400
     }
@@ -122,7 +124,7 @@ If sign-in works but the app then can't connect, a bot filter is the usual cause
 paths from bot protection, managed challenges and login pages such as Cloudflare Access.
 fitsql does its own authentication there.
 
-If you do protect the web UI on the same hostname with a login page, turn on *Also serve the web
+If the web UI has a login, or you protect it on the same hostname with a login page, you can turn on *Also serve the web
 UI at the public address*.
 
 ## What assistants can do
@@ -174,7 +176,7 @@ All optional. A value set here overrides Settings. With Docker Compose, put them
 | `MCP_TOKENS`, `MCP_READ_TOKENS` | | Comma-separated tokens that can change things / only read; 16 characters or more |
 | `MCP_PUBLIC_URL` | | Public address, e.g. `https://fits.example.com` |
 | `MCP_PASSWORD` | | Connection password; 10 characters or more |
-| `MCP_UI_URL` | | Address you open the web UI at, used in links. Needed to change these settings over plain `http` at your own domain name |
+| `MCP_UI_URL` | `APP_URL` | Address you open the web UI at, used in links. Needed to change these settings over plain `http` at your own domain name |
 | `MCP_PUBLIC_UI` | `false` | Also serve the web UI at the public address |
 | `MCP_ALLOWED_ORIGINS` | | Other websites whose pages may call `/mcp` from a browser |
 | `MCP_ACCESS_TOKEN_MINUTES` | `60` | How long an access token lasts before the app renews it |
@@ -191,6 +193,7 @@ All optional. A value set here overrides Settings. With Docker Compose, put them
 - `export_frames` makes download links that work for 30 minutes without signing in, for whoever has the link.
 - Changing the public address ends all signed-in connections. Changing the password doesn't:
   disconnect apps in Settings.
+- With a [login](LOGIN.md), approving an app takes a signed-in session instead of the connection password.
 - Whoever can open the web UI can create tokens, just as they can already change everything else.
 - Object names, headers and file names come from your files and are passed to the assistant as they are.
   Before connecting with changes allowed, consider whether you trust files that others gave you.

@@ -23,6 +23,7 @@ import scanner
 import expression as expr_engine
 import sequence as seq_engine
 import jobqueue
+import login
 import mcp_server
 from logging_setup import setup_logging
 
@@ -135,12 +136,13 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="fitsql", version="1.0.0", lifespan=lifespan)
+app.add_middleware(login.LoginGuard)
 app.add_middleware(mcp_server.PublicHostGuard)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,         # other sites may use keys and tokens, never someone's login cookie
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["WWW-Authenticate", "Mcp-Session-Id"],
@@ -161,6 +163,11 @@ def on_startup():
     create_tables()
     _migrate_imagetyp()
     _seed_from_env()
+    if login.enabled():
+        if login.problem():
+            log.error("the app is locked, because its login isn't set up correctly: %s", login.problem())
+        else:
+            log.info("sign-in through %s", config.OIDC_ISSUER)
     log.info("web ready — redis=%s, queue available=%s", config.REDIS_URL, jobqueue.available())
 
 
@@ -1960,7 +1967,7 @@ def get_stats(db: Session = Depends(get_db)):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "data_dir": str(config.DATA_DIR)}
+    return {"ok": True} if login.enabled() else {"ok": True, "data_dir": str(config.DATA_DIR)}
 
 
 # ── Public read-only API (/api/v1, own docs at /api/v1/docs) ──────────────────
@@ -1970,6 +1977,7 @@ app.mount("/api/v1", public_app)
 
 # ── MCP server (/mcp, its sign-in endpoints, and /api/mcp for Settings) ───────
 mcp_server.install(app)
+app.include_router(login.router)
 
 
 # ── Frontend (production/container) ───────────────────────────────────────────

@@ -6,7 +6,7 @@ Two kinds of credential, both sent as `Authorization: Bearer …`:
 * plain tokens — listed in MCP_TOKENS / MCP_READ_TOKENS or created in Settings;
 * OAuth access tokens — for apps that sign in (Claude, ChatGPT, Open WebUI). fitsql is
   its own small authorization server: the owner approves each app on a consent page by
-  typing the connection password. Apps introduce themselves with a client metadata
+  typing the connection password, or after signing in when the web UI has a login. Apps introduce themselves with a client metadata
   document (CIMD) or register themselves (RFC 7591).
 
 The MCP SDK ships authorization endpoints too, but they lack metadata documents, `iss`
@@ -38,6 +38,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
 import config
+import login
 import mcp_cimd
 import mcp_pages
 from database import (McpToken, OAuthClient, OAuthGrant, OAuthToken, SessionLocal, get_config, get_db,
@@ -659,7 +660,7 @@ def _auth_request(db, params: dict, request: Request):
         raise PageError("Sign-in isn't available here",
                         "Apps can only sign in when fitsql has a public https address. Set one in "
                         "Settings → AI assistants, or connect with an access token instead.", 503)
-    if not settings().password_source:
+    if not settings().password_source and not login.enabled():
         raise PageError("One more step in fitsql",
                         "Set a connection password in Settings → AI assistants, then connect again from your app.",
                         503)
@@ -742,7 +743,28 @@ def _show_consent(params: dict, request: Request, message: Optional[str] = None,
         client_name=req.client.name, document_host=req.client.document_host,
         redirect_host=redirect_host(req.redirect_uri), local=is_loopback(urlsplit(req.redirect_uri).hostname),
         can_write=WRITE in req.scopes, access=access, params=req.params, message=message,
-        password_from_env=settings().password_source == "environment")
+        password_from_env=settings().password_source == "environment", owner=_owner(request, req.params))
+
+
+def _owner(request: Request, params: dict) -> Optional[mcp_pages.Owner]:
+    """Who is approving, when that takes a login instead of the connection password."""
+    if not login.enabled():
+        return None
+    user = login.user(request)
+    return mcp_pages.Owner(config.OIDC_NAME, login.login_path("/authorize?" + urlencode(params)),
+                           user.name if user else None, user.form_token if user else None)
+
+
+def _check_owner(db, params: dict, request: Request) -> Optional[str]:
+    """None when the owner is the one approving, else the message to show."""
+    if not login.enabled():
+        return _check_password(db, params.get("password", ""))
+    user = login.user(request)
+    if user is None:
+        return "Sign in to approve this app."
+    if not hmac.compare_digest(params.get("form_token", "").encode(), user.form_token.encode()):
+        return "This page is out of date. Check the details and press Connect again."
+    return None
 
 
 def redirect_host(uri: str) -> str:
@@ -759,7 +781,7 @@ def _answer_consent(params: dict, request: Request):
         if params.get("action") != "allow":
             return req.redirect(error="access_denied", error_description="The owner declined")
         access = "write" if params.get("access") == "write" and WRITE in req.scopes else "read"
-        problem = _check_password(db, params.get("password", ""))
+        problem = _check_owner(db, params, request)
         if problem:
             page = _show_consent(params, request, problem, access)
             page.status_code = 403
@@ -974,8 +996,9 @@ ROUTES = [
 
 # ── Settings API (/api/mcp) ───────────────────────────────────────────────────
 def same_site(request: Request):
-    """The app has no login and allows cross-origin reads, so without this any web page the
-    owner visits could create itself a token."""
+    """Without a login, any web page the owner visits could create itself a token but for this."""
+    if login.enabled():
+        return                               # LoginGuard has checked the session and the origin
     origin = request.headers.get("origin")
     if origin is None and request.headers.get("sec-fetch-site", "same-origin") in ("same-origin", "none"):
         return
@@ -1032,7 +1055,8 @@ def status(request: Request, db=Depends(get_db)):
         "from_env": [k for k, v in (("public_url", config.MCP_PUBLIC_URL), ("ui_url", config.MCP_UI_URL),
                                     ("public_ui", config.MCP_PUBLIC_UI)) if v is not None],
         "password": s.password_source,
-        "sign_in_ready": bool(s.password_source and s.public_url),
+        "login": config.OIDC_NAME if login.enabled() else None,     # approves apps instead of the password
+        "sign_in_ready": bool((s.password_source or login.enabled()) and s.public_url),
         "problems": list(s.problems),
         "env_tokens": len(env_tokens),
         "tokens": [{"id": t.id, "name": t.name, "hint": t.hint, "access": _access(t.scope),
@@ -1055,8 +1079,8 @@ def save_settings(body: SettingsBody, request: Request, db=Depends(get_db)):
     host = urlsplit(public_url).hostname if public_url else None
     if host and host == request.url.hostname and not body.public_ui and not is_loopback(host):
         raise HTTPException(409, "You're using the web UI at this address right now. Saving would lock you out of it, "
-                                 "because only the assistant endpoints stay reachable there. If a sign-in page protects "
-                                 "this address, turn on “Also serve the web UI here”; otherwise use another address.")
+                                 "because only the assistant endpoints stay reachable there. If fitsql has a login or a "
+                                 "sign-in page protects this address, turn on “Also serve the web UI here”; otherwise use another address.")
     before = settings(fresh=True).public_url
     # What the environment sets stays out of the database
     for key, value, env in (("public_url", public_url, config.MCP_PUBLIC_URL), ("ui_url", ui_url, config.MCP_UI_URL),

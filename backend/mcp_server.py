@@ -21,6 +21,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
 import config
+import login
 import mcp_auth
 import mcp_tools
 
@@ -190,7 +191,8 @@ class Endpoint:
 
 
 # ── The public address ────────────────────────────────────────────────────────
-def _public_path(path: str) -> bool:
+def public_path(path: str) -> bool:
+    """Paths assistants need. Each checks its own credentials."""
     return config.MCP_ENABLED and (
             path.rstrip("/") == mcp_auth.MCP_PATH or path in ("/authorize", "/token", "/register", "/revoke")
             or path.startswith(("/.well-known/", EXPORTS_PATH)))
@@ -205,14 +207,19 @@ def _hostname(host: str) -> str:
 
 class PublicHostGuard:
     """Requests for the public address reach only the endpoints assistants need. The rest of
-    the app has no login, so it must not become public just because /mcp is. Proxies should
+    the app may have no login, so it must not become public just because /mcp is. Proxies should
     forward only those paths too; this is the safety net for when they don't."""
 
     def __init__(self, app):
         self.app = app
 
+    @staticmethod
+    def _reachable(path: str) -> bool:
+        # The approval page sends the owner to sign in
+        return public_path(path) or config.MCP_ENABLED and login.enabled() and path.startswith("/auth/")
+
     async def __call__(self, scope, receive, send):
-        if scope["type"] in ("http", "websocket") and not _public_path(scope["path"]):
+        if scope["type"] in ("http", "websocket") and not self._reachable(scope["path"]):
             s = await run_in_threadpool(mcp_auth.settings)
             if s.public_host and not s.public_ui and not mcp_auth.is_loopback(s.public_host):
                 headers = Headers(scope=scope)

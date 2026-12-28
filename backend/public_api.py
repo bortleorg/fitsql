@@ -45,7 +45,8 @@ per-night integration rollups and calibration coverage.
 ## Authentication
 When the server sets `PUBLIC_API_KEYS`, every data endpoint requires a key, sent as
 the `X-API-Key` header (preferred) or the `api_key` query parameter (handy for
-`<img src>` thumbnails). Without `PUBLIC_API_KEYS` the API is open. These docs and
+`<img src>` thumbnails). Without `PUBLIC_API_KEYS` the API is open, or needs
+the same login as the web UI when that has one. These docs and
 `openapi.json` never require a key.
 
 ## Choosing fields

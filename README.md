@@ -69,6 +69,13 @@ The UI will be at `http://localhost:5173`.
 
 ---
 
+## Login
+
+fitsql has no login by default. It can use an OpenID Connect provider such as Pocket ID, which
+signs you in with a passkey: see [LOGIN.md](LOGIN.md).
+
+---
+
 ## AI assistants (MCP)
 
 Claude, ChatGPT, Open WebUI and other assistants can search, view and, if you allow it, grade

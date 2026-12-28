@@ -99,9 +99,10 @@ MCP_READ_TOKENS = _env_list("MCP_READ_TOKENS")         # tokens that can only re
 # the values saved in Settings.
 MCP_PUBLIC_URL = os.environ.get("MCP_PUBLIC_URL", "").strip() or None
 MCP_PASSWORD = os.environ.get("MCP_PASSWORD", "").strip() or None      # typed when an app asks to connect
-MCP_UI_URL = os.environ.get("MCP_UI_URL", "").strip() or None          # web UI address used in links
-# The rest of the app has no login, so requests for the public host only get the MCP
-# endpoints. Turn on when a sign-in proxy guards the web UI on that same host.
+APP_URL = os.environ.get("APP_URL", "").strip() or None                # address the web UI is opened at
+MCP_UI_URL = os.environ.get("MCP_UI_URL", "").strip() or APP_URL       # the same for links, if it has to differ
+# Requests for the public host only get the MCP endpoints. Turn on to serve the web UI there
+# too, when it has a login: OIDC below, or a sign-in proxy in front.
 MCP_PUBLIC_UI = _env_bool("MCP_PUBLIC_UI", None)
 # Extra browser origins allowed to call /mcp (server-side clients send none)
 MCP_ALLOWED_ORIGINS = _env_list("MCP_ALLOWED_ORIGINS")
@@ -109,6 +110,21 @@ MCP_ACCESS_TOKEN_MINUTES = _env_int("MCP_ACCESS_TOKEN_MINUTES", 60)
 MCP_REFRESH_TOKEN_DAYS = _env_int("MCP_REFRESH_TOKEN_DAYS", 90)       # sliding: renewed on use
 MCP_MAX_CONCURRENCY = _env_int("MCP_MAX_CONCURRENCY", 8)              # requests handled at once
 MCP_RATE_LIMIT = _env_int("MCP_RATE_LIMIT", 600)                      # requests per minute per token
+
+# ── Login (OpenID Connect) ────────────────────────────────────────────────────
+# Sign-in through Pocket ID or another OpenID Connect provider. Setting any of the first
+# four turns it on, and the app stays locked until they are right. See LOGIN.md.
+def _env_str(name, default=None):
+    return os.environ.get(name, "").strip() or default
+
+
+OIDC_ISSUER = _env_str("OIDC_ISSUER")                  # the provider's address, https://id.example.com
+OIDC_CLIENT_ID = _env_str("OIDC_CLIENT_ID")
+OIDC_CLIENT_SECRET = _env_str("OIDC_CLIENT_SECRET")    # empty for a public client
+OIDC_ALLOWED_GROUPS = _env_list("OIDC_ALLOWED_GROUPS")  # empty = everyone the provider lets in
+OIDC_NAME = _env_str("OIDC_NAME", "single sign-on")    # "Sign in with …"
+OIDC_SCOPES = _env_str("OIDC_SCOPES", "openid profile email groups")
+OIDC_SESSION_DAYS = max(1, _env_int("OIDC_SESSION_DAYS", 7))
 
 # ── Queue / workers ──────────────────────────────────────────────────────────
 REDIS_URL = os.environ.get("REDIS_URL", "redis://redis:6379/0")

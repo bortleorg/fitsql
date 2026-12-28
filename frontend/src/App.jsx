@@ -6,6 +6,7 @@ import SessionsPage from './pages/SessionsPage.jsx'
 import CalibrationPage from './pages/CalibrationPage.jsx'
 import SettingsPage from './pages/SettingsPage.jsx'
 import Icon from './components/Icon.jsx'
+import { AccountButton, LoginGate } from './components/Login.jsx'
 import { ConfirmProvider, ToastProvider } from './components/ui.jsx'
 import { BASE, getQueue } from './components/api.js'
 import { plural } from './components/format.js'
@@ -66,7 +67,7 @@ function QueueStatus({ onClick }) {
   )
 }
 
-export default function App() {
+function Shell({ login }) {
   const [page, setPage] = useState(pageFromHash)
 
   useEffect(() => {
@@ -80,47 +81,54 @@ export default function App() {
   const Page = PAGES[page].page
 
   return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-mark"><Icon name="logo" size={18} strokeWidth={2} /></div>
+          <div>
+            <div className="brand-name">fitsql</div>
+            <div className="brand-sub">Query your FITS frames</div>
+          </div>
+        </div>
+        <nav className="nav" aria-label="Main">
+          {NAV.map(section => (
+            <div key={section.section} className="nav-section">
+              <div className="nav-label">{section.section}</div>
+              {section.items.map(it => (
+                <button key={it.key} className={`nav-btn${page === it.key ? ' active' : ''}`}
+                        aria-current={page === it.key ? 'page' : undefined}
+                        onClick={() => go(it.key)} title={it.label}>
+                  <Icon name={it.icon} />
+                  <span>{it.label}</span>
+                </button>
+              ))}
+              {section.section === 'System' && (
+                <a className="nav-btn" href={`${BASE}/api/v1/docs`} target="_blank" rel="noreferrer" title="API docs">
+                  <Icon name="code" />
+                  <span>API docs</span>
+                  <Icon name="external" size={13} className="nav-trail" />
+                </a>
+              )}
+            </div>
+          ))}
+        </nav>
+        <div className="sidebar-footer">
+          <QueueStatus onClick={() => go('settings')} />
+          {login.user && <AccountButton user={login.user} />}
+        </div>
+      </aside>
+      <main className="main-content">
+        <Page key={page} />
+      </main>
+    </div>
+  )
+}
+
+export default function App() {
+  return (
     <ToastProvider>
       <ConfirmProvider>
-        <div className="app-shell">
-          <aside className="sidebar">
-            <div className="brand">
-              <div className="brand-mark"><Icon name="logo" size={18} strokeWidth={2} /></div>
-              <div>
-                <div className="brand-name">fitsql</div>
-                <div className="brand-sub">Query your FITS frames</div>
-              </div>
-            </div>
-            <nav className="nav" aria-label="Main">
-              {NAV.map(section => (
-                <div key={section.section} className="nav-section">
-                  <div className="nav-label">{section.section}</div>
-                  {section.items.map(it => (
-                    <button key={it.key} className={`nav-btn${page === it.key ? ' active' : ''}`}
-                            aria-current={page === it.key ? 'page' : undefined}
-                            onClick={() => go(it.key)} title={it.label}>
-                      <Icon name={it.icon} />
-                      <span>{it.label}</span>
-                    </button>
-                  ))}
-                  {section.section === 'System' && (
-                    <a className="nav-btn" href={`${BASE}/api/v1/docs`} target="_blank" rel="noreferrer" title="API docs">
-                      <Icon name="code" />
-                      <span>API docs</span>
-                      <Icon name="external" size={13} className="nav-trail" />
-                    </a>
-                  )}
-                </div>
-              ))}
-            </nav>
-            <div className="sidebar-footer">
-              <QueueStatus onClick={() => go('settings')} />
-            </div>
-          </aside>
-          <main className="main-content">
-            <Page key={page} />
-          </main>
-        </div>
+        <LoginGate>{login => <Shell login={login} />}</LoginGate>
       </ConfirmProvider>
     </ToastProvider>
   )

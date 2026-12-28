@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-APP_MODULES = ("config", "database", "main", "public_api", "mcp_auth", "mcp_cimd", "mcp_pages", "mcp_tools", "mcp_server")
+APP_MODULES = ("config", "database", "main", "public_api", "login", "mcp_auth", "mcp_cimd", "mcp_pages", "mcp_tools", "mcp_server")
 
 
 @pytest.fixture(autouse=True)
@@ -14,7 +14,7 @@ def _fresh_mcp_modules():
     """Tests re-import `main` against their own DATA_DIR; the MCP modules hold on to the
     database they were imported with, so they have to be imported again too."""
     for m in APP_MODULES:
-        if m.startswith("mcp_"):
+        if m.startswith("mcp_") or m == "login":
             sys.modules.pop(m, None)
     yield
 
@@ -36,7 +36,9 @@ def app(tmp_path, monkeypatch):
     """The real app on an empty data directory with a few frames; `app.main`, `app.auth`, …"""
     from types import SimpleNamespace
     for name in ("MCP_TOKENS", "MCP_READ_TOKENS", "MCP_PUBLIC_URL", "MCP_PASSWORD", "MCP_UI_URL", "MCP_PUBLIC_UI",
-                 "MCP_READ_ONLY", "MCP_ENABLED", "PUBLIC_API_KEYS", "WATCH_PATHS", "MCP_ALLOWED_ORIGINS"):
+                 "MCP_READ_ONLY", "MCP_ENABLED", "PUBLIC_API_KEYS", "WATCH_PATHS", "MCP_ALLOWED_ORIGINS", "APP_URL", "OIDC_ISSUER",
+                 "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_ALLOWED_GROUPS", "OIDC_NAME", "OIDC_SCOPES",
+                 "OIDC_SESSION_DAYS"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("BROWSE_ROOTS", str(tmp_path))
@@ -50,6 +52,7 @@ def app(tmp_path, monkeypatch):
     import config
     import database
     import jobqueue
+    import login
     import main
     import mcp_auth
     import mcp_cimd
@@ -77,7 +80,7 @@ def app(tmp_path, monkeypatch):
             header_json=json.dumps({"OBJECT": obj, "GAIN": 100, "BAD": float("nan")})))
     db.commit()
     db.close()
-    return SimpleNamespace(main=main, auth=mcp_auth, cimd=mcp_cimd, server=mcp_server, tools=mcp_tools, config=config,
+    return SimpleNamespace(main=main, auth=mcp_auth, cimd=mcp_cimd, login=login, server=mcp_server, tools=mcp_tools, config=config,
                            database=database, jobs=jobs, tmp=tmp_path, lib=lib, monkeypatch=monkeypatch)
 
 
