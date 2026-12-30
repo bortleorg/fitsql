@@ -7,7 +7,7 @@ import useGrading from '../components/useGrading.js'
 import CompareView, { CompareTray, useCompare } from '../components/CompareView.jsx'
 import Icon from '../components/Icon.jsx'
 import { Alert, EmptyState, PageHeader, Pagination, Spinner, Stat, useConfirm, useToast } from '../components/ui.jsx'
-import { fmtHours } from '../components/format.js'
+import { expressionFromHash, fmtHours } from '../components/format.js'
 
 const PER_PAGE = 50
 const NO_ITEMS = []
@@ -173,6 +173,19 @@ export default function SelectorPage() {
       setResult(r); setPage(1)
     } catch (e) { setError(e.message); setResult(null) } finally { setLoading(false) }
   }, [expression])
+
+  // Links to #/selector?expression=… (such as those on the Targets page) run right away
+  useEffect(() => {
+    const open = () => {
+      const linked = expressionFromHash()
+      if (linked === null) return
+      const all = { imagetyp: 'Light Frame', object: '', filter: '' }
+      setExpression(linked); setBase(all); runWithBase(all, linked)
+    }
+    open()
+    window.addEventListener('hashchange', open)
+    return () => window.removeEventListener('hashchange', open)
+  }, [])
 
   const applyFacet = (key, value) => {
     const upd = key === 'date' ? { date_from: value, date_to: value } : { [key]: String(value) }

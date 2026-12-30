@@ -373,8 +373,7 @@ class Selection:
             t = db.get(Target, f.target_id)
             if t is None:
                 raise ToolError(f"There is no custom target {f.target_id}. list_targets(kind='custom') shows them.")
-            near = f" || angsep({t.ra!r}, {t.dec!r}) <= {t.radius_deg!r}" if t.radius_deg else ""
-            sky = f"contains({t.ra!r}, {t.dec!r}){near}"
+            sky = _core().sky_expression(t.ra, t.dec, t.radius_deg)
         spot = f.ra_deg is not None
         self.query = api.FrameFilters(
             ids=f.frame_ids, image_type=None if kind == "any" else [IMAGE_TYPES[kind]],
@@ -848,6 +847,8 @@ def list_targets(
     first. Hours include rejected frames, which `rejected` counts."""
     with session() as db:
         found = (_core().list_targets(db) if kind == "object" else _core().list_user_targets(True, db))["targets"]
+    for t in found:
+        del t["expression"]                 # filters.object and filters.target_id do the same
     if query:
         found = [t for t in found if _key(query) in _key(t.get("object") or t.get("name") or "")]
     if detail == "hours":

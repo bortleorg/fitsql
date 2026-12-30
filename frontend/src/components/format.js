@@ -71,3 +71,8 @@ export function fmtBytes(bytes) {
 }
 
 export const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`
+
+// Address of the Selector with an expression filled in and run, and the way back
+export const selectorLink = (expression) => `#/selector?expression=${encodeURIComponent(expression)}`
+export const expressionFromHash = () =>
+  new URLSearchParams(window.location.hash.split('?').slice(1).join('?')).get('expression')

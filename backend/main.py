@@ -25,6 +25,7 @@ import sequence as seq_engine
 import jobqueue
 import login
 import mcp_server
+import version
 from logging_setup import setup_logging
 
 
@@ -126,6 +127,7 @@ def get_site_default(db: Session) -> Optional[dict]:
 # ── Paths ────────────────────────────────────────────────────────────────────
 import config
 THUMBNAILS_DIR = config.THUMBNAILS_DIR
+VERSION = version.load()          # once: updating the checkout doesn't change the running code
 
 # ── App ──────────────────────────────────────────────────────────────────────
 @asynccontextmanager
@@ -1463,6 +1465,22 @@ def export_xpsm(body: QueryRequest, ref: str = Query("max_fov"), db: Session = D
     )
 
 
+# ── Targets as Selector expressions ───────────────────────────────────────────
+def object_expression(name: str) -> str:
+    """The light frames of one OBJECT."""
+    for quote in "'\"":
+        if quote not in name and "\\" not in name:
+            return f"object == {quote}{name}{quote}"
+    # Can't be written as text in an expression: _ stands for any one character
+    return "object like '" + re.sub(r"""['"\\]""", "_", name) + "'"
+
+
+def sky_expression(ra: float, dec: float, radius_deg: Optional[float] = None) -> str:
+    """The frames of a user-defined target, as frames_for_target finds them."""
+    covers = f"contains({ra!r}, {dec!r})"
+    return f"({covers} || angsep({ra!r}, {dec!r}) <= {radius_deg!r})" if radius_deg else covers
+
+
 # ── User-defined targets (spatial matching) ───────────────────────────────────
 def _positioned_lights(db):
     """Light frames with a known position, as rows of the columns target matching needs."""
@@ -1599,7 +1617,7 @@ def list_user_targets(rollup: bool = Query(True), db: Session = Depends(get_db))
     targets = db.query(Target).order_by(Target.name).all()
     rows = _positioned_lights(db) if rollup and targets else []
     for t in targets:
-        d = _target_dict(t)
+        d = {**_target_dict(t), "expression": sky_expression(t.ra, t.dec, t.radius_deg)}
         if rollup:
             d.update(_rollup(frames_for_target(db, t.ra, t.dec, t.radius_deg, rows)))
         out.append(d)
@@ -1729,6 +1747,7 @@ def list_targets(db: Session = Depends(get_db)):
     for obj, frames, secs, nights, first, last, avg_q, avg_hfr, rejected in rows:
         targets.append({
             "object": obj,
+            "expression": object_expression(obj),
             "frames": int(frames),
             "integration_sec": float(secs or 0),
             "nights": int(nights or 0),
@@ -1963,6 +1982,12 @@ def get_stats(db: Session = Depends(get_db)):
             "instruments": sorted(instruments),
         },
     }
+
+
+@app.get("/api/version")
+def app_version():
+    """The commit this server was built from; all null when unknown."""
+    return VERSION
 
 
 @app.get("/api/health")

@@ -6,7 +6,7 @@ import {
 } from '../components/api.js'
 import Icon from '../components/Icon.jsx'
 import { Alert, EmptyState, FilterChip, LoadingBlock, Modal, PageHeader, useConfirm, useToast } from '../components/ui.jsx'
-import { filterColor, fmtHours, plural, qualityColor } from '../components/format.js'
+import { filterColor, fmtHours, plural, qualityColor, selectorLink } from '../components/format.js'
 
 function FilterBar({ filters, total }) {
   if (!total) return null
@@ -47,6 +47,15 @@ function NightTable({ nights }) {
         </tbody>
       </table>
     </div>
+  )
+}
+
+// A plain link, so it can also be opened in a new tab or copied
+function SelectorLink({ t }) {
+  return (
+    <a className="btn-ghost btn-sm" href={selectorLink(t.expression)} title={`Open in Selector: ${t.expression}`}>
+      <Icon name="sliders" size={13} />Open query
+    </a>
   )
 }
 
@@ -314,12 +323,13 @@ export default function TargetsPage() {
                 isOpen={open === t.object}
                 detail={open === t.object ? detail : null}
                 onToggle={() => toggle(t.object, () => getTarget(t.object))}
-                actions={
+                actions={<>
+                  <SelectorLink t={t} />
                   <button className="btn-ghost btn-sm" onClick={() => seedFromHeader(t.object)}
                           title="Create a custom sky-position target from this object">
                     <Icon name="pin" size={13} />Track position
                   </button>
-                }
+                </>}
               />
             ))}
 
@@ -335,12 +345,13 @@ export default function TargetsPage() {
                 isOpen={open === t.id}
                 detail={open === t.id ? detail : null}
                 onToggle={() => toggle(t.id, () => getUserTargetDetail(t.id))}
-                actions={
+                actions={<>
+                  <SelectorLink t={t} />
                   <button className="icon-btn danger" onClick={() => handleDelete(t)}
                           title="Delete target" aria-label={`Delete ${t.name}`}>
                     <Icon name="trash" size={15} />
                   </button>
-                }
+                </>}
               />
             ))}
           </div>

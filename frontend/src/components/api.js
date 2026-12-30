@@ -56,6 +56,9 @@ export const triggerReanalyze = (onlyMissing = true) =>
 export const triggerPlatesolve = (onlyUnsolved = true) =>
   request(`/api/platesolve?only_unsolved=${onlyUnsolved}`, { method: 'POST' })
 
+// Commit the server was built from
+export const getVersion = () => request('/api/version')
+
 // Queue
 export const getQueue = () => request('/api/queue')
 export const flushQueue = () => request('/api/queue/flush', { method: 'POST' })

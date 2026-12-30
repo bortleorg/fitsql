@@ -8,7 +8,7 @@ import SettingsPage from './pages/SettingsPage.jsx'
 import Icon from './components/Icon.jsx'
 import { AccountButton, LoginGate } from './components/Login.jsx'
 import { ConfirmProvider, ToastProvider } from './components/ui.jsx'
-import { BASE, getQueue } from './components/api.js'
+import { BASE, getQueue, getVersion } from './components/api.js'
 import { plural } from './components/format.js'
 
 const NAV = [
@@ -67,6 +67,19 @@ function QueueStatus({ onClick }) {
   )
 }
 
+// Shown in the sidebar, so you can tell which build is running
+function Version() {
+  const [v, setV] = useState(null)
+  useEffect(() => { getVersion().then(setV).catch(() => {}) }, [])
+  if (!v?.commit) return null
+  const built = v.built && ` · built ${new Date(v.built).toLocaleString()}`
+  return (
+    <a className="app-version" href={v.url} target="_blank" rel="noreferrer" title={`Commit ${v.commit}${built ?? ''}`}>
+      <span>Version </span>{v.short}
+    </a>
+  )
+}
+
 function Shell({ login }) {
   const [page, setPage] = useState(pageFromHash)
 
@@ -115,6 +128,7 @@ function Shell({ login }) {
         <div className="sidebar-footer">
           <QueueStatus onClick={() => go('settings')} />
           {login.user && <AccountButton user={login.user} />}
+          <Version />
         </div>
       </aside>
       <main className="main-content">
