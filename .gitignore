@@ -50,3 +50,6 @@ Thumbs.db
 
 # ── Logs ─────────────────────────────────────────────────────────────────────
 *.log
+
+# Written by the Docker build
+backend/version.json

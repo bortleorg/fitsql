@@ -45,6 +45,8 @@ ENV PATH="/opt/venv/bin:$PATH"
 WORKDIR /app
 COPY backend/ /app/
 COPY --from=frontend /build/dist /app/static
+# Note the commit, for the version shown in the UI (.dockerignore lets only that part of .git in)
+RUN --mount=type=bind,target=/src python version.py /src/.git
 
 ENV PYTHONUNBUFFERED=1 \
     DATA_DIR=/config \
