@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { runQuery, exportList, exportXpsm, solveSelection, getStats, errorText } from '../components/api.js'
 import FileCard from '../components/FileCard.jsx'
-import Histogram from '../components/Histogram.jsx'
+import SelectChart from '../components/SelectChart.jsx'
 import FileDetail from '../components/FileDetail.jsx'
 import SavedQueries from '../components/SavedQueries.jsx'
 import useGrading from '../components/useGrading.js'
@@ -85,7 +85,8 @@ const REFERENCE = [
   { label: 'Flags', items: ['light / dark / flat / bias', 'osc / mono', 'rejected / accepted', 'good_tracking / trailed', 'occluded', 'satellite', 'shadow', 'off_setpoint', 'seq_anomaly / seq_ok'] },
   { label: 'Functions', items: ['median', 'mean', 'std', 'mad', 'madstd', 'percentile(x, q)', 'min', 'max', 'abs', 'sqrt', 'isnan(x)', 'missing(x)', 'present(x)', 'contains(ra, dec)', 'angsep(ra, dec)', 'like(x, pat)', 'between(x, lo, hi)'] },
   { label: 'Operators', items: ['&&', '||', '!', '<', '>', '+  -  *  /', 'hfr not between 2 and 4', "date between '2026-05-01' and '2026-05-31'"] },
-  { label: 'Chart a value of the selected frames', items: ["select background from (object == 'M 31' && solved == 1)", 'select fwhm / median(fwhm) from (good_tracking)'] },
+  { label: 'Chart a value of the selected frames', items: ["select background from (object == 'M 31' && solved == 1)", 'select fwhm / median(fwhm) from (good_tracking)', 'select hfr from (good_tracking) order by date', 'select hfr from (good_tracking) order by altitude desc'] },
+  { label: 'Dates and times (UTC)', items: ["date between '2026-05-13 22:00' and '2026-05-14 03:30'", "date >= '2026-05'", 'hfr < 3 order by date desc'] },
   { label: 'Patterns (% any run, _ one char)', items: ["path not like '%reject%'", "filename like 'M31_%'"] },
 ]
 
@@ -124,6 +125,7 @@ export default function SelectorPage() {
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
+  const [cutoffs, setCutoffs] = useState([])      // those added from the chart, to undo them
   const [exporting, setExporting] = useState(false)
   const setItems = useCallback(fn => setResult(r => (r ? { ...r, items: fn(r.items) } : r)), [])
   const grading = useGrading(result?.items ?? NO_ITEMS, setItems)
@@ -216,8 +218,16 @@ export default function SelectorPage() {
   }
 
   const appendClause = (clause) => {
-    setExpression(e => (e.trim() ? `${e.trim()} && ${clause}` : clause))
+    setExpression(e => {
+      const order = e.match(/(^|\s+)order\s+by\b[^'"]*$/i)?.[0] ?? ''       // stays at the end
+      const condition = e.slice(0, e.length - order.length).trim()
+      return (condition ? `${condition} && ${clause}` : clause) + (order && ` ${order.trim()}`)
+    })
   }
+
+  const runExpression = (expr) => { setExpression(expr); runWithBase(base, expr) }
+  const applyCutoff = (expr) => { setCutoffs(c => [...c, { from: expression, to: expr }]); runExpression(expr) }
+  const undoCutoff = () => { runExpression(cutoffs.at(-1).from); setCutoffs(c => c.slice(0, -1)) }
 
   const buildFromFields = () => {
     const clauses = BUILDER
@@ -451,7 +461,15 @@ export default function SelectorPage() {
             </EmptyState>
           )}
 
-          {result?.chart?.count > 0 && <Histogram chart={result.chart} stale={loading} />}
+          {result?.chart?.count === 0 && result.approved > 0 && (
+            <p className="note">
+              Nothing to chart: none of the approved frames has {result.chart.order ? `both ${result.chart.value} and ${result.chart.order}` : `a value for ${result.chart.value}`}.
+            </p>
+          )}
+          {result?.chart?.count > 0 && (
+            <SelectChart key={result.expression} chart={result.chart} stale={loading} onRun={runExpression} onCutoff={applyCutoff}
+                         onUndo={cutoffs.at(-1)?.to === expression ? undoCutoff : null} />
+          )}
 
           {result && (
             <section className="card">

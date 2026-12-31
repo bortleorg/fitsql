@@ -9,7 +9,10 @@ The Selector approves frames with an expression, and can chart a number of the a
 ```
 filter == 'Ha' && good_tracking && HFR < median(HFR) + 2*mad(HFR)
 select background from (object == 'M 31' && filter == 'Ha' && good_tracking)
+select background from (object == 'M 31' && date between '2026-05-13 22:00' and '2026-05-14 03:30') order by date
 ```
+
+The first `select` shows a histogram, the second the value over time (UTC). `order by` takes any other value too, such as `altitude` or `hfr desc`, and also sorts the frames listed. Click in a chart to add a cutoff there to the expression, or drag across it to keep a time range.
 
 ## Stack
 

@@ -23,7 +23,7 @@ import scanner
 import expression as expr_engine
 import sequence as seq_engine
 import jobqueue
-from histogram import histogram
+import charts
 import login
 import mcp_server
 import version
@@ -1131,7 +1131,7 @@ def _evaluate_candidates(candidates, expression: str, unmeasured=None, variables
     `unmeasured` (a dict) receives the metrics used that some candidates lack.
     `variables` of the candidates can be given to use them again afterwards."""
     n = len(candidates)
-    expression = expr_engine.split_select(expression)[1]
+    expression = expr_engine.split_select(expression).condition
     if not expression.strip():
         return np.ones(n, dtype=bool)
     if variables is None:
@@ -1142,14 +1142,35 @@ def _evaluate_candidates(candidates, expression: str, unmeasured=None, variables
     return mask
 
 
-def _chart(variables, mask, expression: str) -> Optional[dict]:
-    """What `select VALUE from (…)` shows of the approved frames; None for other expressions."""
-    value = expr_engine.split_select(expression)[0]
-    if value is None:
-        return None
-    picked = _Picked(variables, mask)
-    values = expr_engine.values(_fold(value), picked, int(mask.sum()), extra_funcs=_sky_functions(picked))
-    return {"value": value, **histogram(values)}
+def _sort_and_chart(variables, mask, expression: str):
+    """(indexes of the approved frames in the order asked for, what to chart of them or None)."""
+    parts = expr_engine.split_select(expression)
+    picked, n = _Picked(variables, mask), int(mask.sum())
+    functions = _sky_functions(picked)
+    order, x = np.arange(n), None
+    if parts.order:
+        x = expr_engine.column(_fold(parts.order), picked, n, extra_funcs=functions)
+        known = x != "" if x.dtype.kind in "OU" else ~np.isnan(x) if x.dtype.kind == "f" else ~np.isnat(x)
+        order = np.flatnonzero(known)[np.argsort(x[known], kind="stable")]
+        if parts.descending:
+            order = order[::-1]
+        order = np.r_[order, np.flatnonzero(~known)]                # frames without the value come last
+    chart = None
+    if parts.value:
+        values = expr_engine.values(_fold(parts.value), picked, n, extra_funcs=functions)
+        if x is None:
+            chart = charts.histogram(values)
+        elif x.dtype.kind in "OU":
+            raise expr_engine.ExpressionError("a chart needs a number or a date after order by, such as date or altitude")
+        else:
+            chart = charts.series(values[order], x[order], parts.descending, config.SEQ_GAP_HOURS)
+        # For the page to add a cutoff to the condition, or to chart the same frames differently
+        chart = {"value": parts.value, "order": parts.order, **chart,
+                 "term": expr_engine.cutoff_term(parts.value),
+                 "order_term": expr_engine.cutoff_term(parts.order) if parts.order else None,
+                 "narrow": expr_engine.narrowing(parts),
+                 "select": f"select {parts.value}" + (f" from {parts.condition}" if parts.condition else "")}
+    return np.flatnonzero(mask)[order].tolist(), chart
 
 
 def _sky_functions(variables) -> dict:
@@ -1220,11 +1241,10 @@ def run_query(body: QueryRequest, db: Session = Depends(get_db)):
     try:
         variables = _Variables(candidates)
         mask = _evaluate_candidates(candidates, body.expression, variables=variables)
-        chart = _chart(variables, mask, body.expression)
+        approved_idx, chart = _sort_and_chart(variables, mask, body.expression)
     except expr_engine.ExpressionError as e:
         raise HTTPException(status_code=400, detail=f"Expression error: {e}")
 
-    approved_idx = [i for i, ok in enumerate(mask) if ok]
     approved_count = len(approved_idx)
     approved = [candidates[i] for i in approved_idx]
 

@@ -1477,7 +1477,7 @@ input[type="checkbox"] {
 .facet-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .facet-count { flex-shrink: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
 
-/* Histogram of `select … from (…)` */
+/* Charts of `select … from (…) [order by …]` */
 .hist { transition: opacity 0.15s; }
 .hist.is-stale { opacity: 0.55; }
 .hist-plot { position: relative; height: 200px; margin: 24px 8px 26px 48px; border-bottom: 1px solid var(--border-strong); border-radius: 0; }
@@ -1517,7 +1517,21 @@ input[type="checkbox"] {
 }
 .hist-tip b { display: block; font-size: 13px; color: var(--text); }
 .hist .table-frame { max-height: 280px; }
-@media (max-width: 900px) { .hist-slot { padding: 0 0.5px; } .hist-slot i { border-radius: 2px 2px 0 0; } }
+.hist-plot:not(.no-cut) { cursor: crosshair; touch-action: pan-y; }
+.hist-slot.picked { background: var(--accent-soft); }
+.hist-dots { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.hist-dots path { fill: none; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.hist-dots .dot { stroke: var(--accent); }
+.hist-dots .outlier { stroke: var(--muted); }
+.hist-dots .active { stroke: var(--text); stroke-width: 10px; }
+.hist-dots .night { stroke: var(--text); stroke-width: 2px; stroke-linecap: butt; }
+.hist-session { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--border); }
+.hist-line { position: absolute; background: var(--text-2); pointer-events: none; }
+.hist-range { position: absolute; top: 0; bottom: 0; background: var(--accent-soft); pointer-events: none; }
+.hist-cut { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 30px; }
+.hist-cut code { font-size: 12px; }
+.hist-cut small { color: var(--muted); }
+@media (max-width: 900px) { .hist .card-header { flex-direction: column; align-items: flex-start; } .hist-tick.minor { display: none; } .hist-slot { padding: 0 0.5px; } .hist-slot i { border-radius: 2px 2px 0 0; } }
 
 .results-grid { margin: 0 -20px; }
 .results-grid .file-grid { padding-top: 4px; }
