@@ -1477,6 +1477,48 @@ input[type="checkbox"] {
 .facet-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .facet-count { flex-shrink: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
 
+/* Histogram of `select … from (…)` */
+.hist { transition: opacity 0.15s; }
+.hist.is-stale { opacity: 0.55; }
+.hist-plot { position: relative; height: 200px; margin: 24px 8px 26px 48px; border-bottom: 1px solid var(--border-strong); border-radius: 0; }
+.hist-grid { position: absolute; left: 0; right: 0; height: 1px; background: var(--border); }
+.hist-grid span {
+  position: absolute;
+  right: 100%;
+  margin-right: 8px;
+  font-size: 11px;
+  line-height: 1;
+  transform: translateY(-50%);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.hist-bars { position: absolute; inset: 0; display: flex; }
+.hist-slot { flex: 1; min-width: 0; display: flex; align-items: flex-end; padding: 0 1px; }
+.hist-slot i { display: block; width: 100%; border-radius: 4px 4px 0 0; background: var(--accent); }
+.hist-slot.outlier i { background: var(--muted); }
+.hist-slot.active { background: var(--surface-3); }
+.hist-slot.active i { filter: brightness(1.2); }
+.hist-median { position: absolute; top: -6px; bottom: 0; border-left: 1.5px dashed var(--text); pointer-events: none; }
+.hist-median span { position: absolute; bottom: 100%; white-space: nowrap; font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.hist-tick { position: absolute; top: 100%; padding-top: 6px; transform: translateX(-50%); font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.hist-tip {
+  position: absolute;
+  top: 4px;
+  z-index: 2;
+  padding: 7px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--text-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+}
+.hist-tip b { display: block; font-size: 13px; color: var(--text); }
+.hist .table-frame { max-height: 280px; }
+@media (max-width: 900px) { .hist-slot { padding: 0 0.5px; } .hist-slot i { border-radius: 2px 2px 0 0; } }
+
 .results-grid { margin: 0 -20px; }
 .results-grid .file-grid { padding-top: 4px; }
 .results-grid .pagination { border-top: none; }

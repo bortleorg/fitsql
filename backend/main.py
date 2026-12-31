@@ -23,6 +23,7 @@ import scanner
 import expression as expr_engine
 import sequence as seq_engine
 import jobqueue
+from histogram import histogram
 import login
 import mcp_server
 import version
@@ -1106,13 +1107,53 @@ class _Variables:
         return np.fmax(self["fov_w"], self["fov_h"])
 
 
-def _evaluate_candidates(candidates, expression: str, unmeasured=None):
+class _Picked:
+    """The variables of some of the candidates: medians are theirs, but the comparison of a frame
+    with its session still rests on all candidates, as in the condition that picked them."""
+
+    def __init__(self, variables, mask):
+        self.variables, self.mask = variables, mask
+
+    def __contains__(self, name):
+        return name in self.variables
+
+    def __getitem__(self, name):
+        return self.variables[name][self.mask]
+
+
+def _fold(expression: str) -> str:
+    # Lowercase like the text variables. Backslashes only appear in path patterns; "/" matches `path`
+    return expression.lower().replace("\\", "/")
+
+
+def _evaluate_candidates(candidates, expression: str, unmeasured=None, variables=None):
     """Return boolean approved mask for the candidate list. Empty expr => all True.
-    `unmeasured` (a dict) receives the metrics used that some candidates lack."""
+    `unmeasured` (a dict) receives the metrics used that some candidates lack.
+    `variables` of the candidates can be given to use them again afterwards."""
     n = len(candidates)
+    expression = expr_engine.split_select(expression)[1]
     if not expression.strip():
         return np.ones(n, dtype=bool)
-    variables = _Variables(candidates)
+    if variables is None:
+        variables = _Variables(candidates)
+    mask = expr_engine.evaluate(_fold(expression), variables, n, extra_funcs=_sky_functions(variables))
+    if unmeasured is not None:
+        unmeasured |= variables.unmeasured()
+    return mask
+
+
+def _chart(variables, mask, expression: str) -> Optional[dict]:
+    """What `select VALUE from (…)` shows of the approved frames; None for other expressions."""
+    value = expr_engine.split_select(expression)[0]
+    if value is None:
+        return None
+    picked = _Picked(variables, mask)
+    values = expr_engine.values(_fold(value), picked, int(mask.sum()), extra_funcs=_sky_functions(picked))
+    return {"value": value, **histogram(values)}
+
+
+def _sky_functions(variables) -> dict:
+    """angsep() and contains() for the frames `variables` describes."""
 
     def _angsep(ra0, dec0):
         # Haversine angular separation (deg) from each frame center to (ra0, dec0)
@@ -1132,12 +1173,7 @@ def _evaluate_candidates(candidates, expression: str, unmeasured=None):
         y = -dra * np.sin(rot) + ddec * np.cos(rot)
         return (np.abs(x) <= variables["fov_w"] / 2.0) & (np.abs(y) <= variables["fov_h"] / 2.0)
 
-    extra = {"angsep": _angsep, "contains": _contains}
-    # Backslashes only appear in path patterns; fold them to "/" to match `path` above
-    mask = expr_engine.evaluate(expression.lower().replace("\\", "/"), variables, n, extra_funcs=extra)
-    if unmeasured is not None:
-        unmeasured |= variables.unmeasured()
-    return mask
+    return {"angsep": _angsep, "contains": _contains}
 
 
 def _facets(approved):
@@ -1182,7 +1218,9 @@ def run_query(body: QueryRequest, db: Session = Depends(get_db)):
     candidates = _candidate_query(db, body).all()
     total = len(candidates)
     try:
-        mask = _evaluate_candidates(candidates, body.expression)
+        variables = _Variables(candidates)
+        mask = _evaluate_candidates(candidates, body.expression, variables=variables)
+        chart = _chart(variables, mask, body.expression)
     except expr_engine.ExpressionError as e:
         raise HTTPException(status_code=400, detail=f"Expression error: {e}")
 
@@ -1205,6 +1243,7 @@ def run_query(body: QueryRequest, db: Session = Depends(get_db)):
         "rejected": total - approved_count,
         "stats": _stats_summary(candidates),
         "facets": _facets(approved),
+        "chart": chart,
         "items": items,
         "page": body.page,
         "pages": max(1, math.ceil(approved_count / body.per_page)),

@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { runQuery, exportList, exportXpsm, solveSelection, getStats, errorText } from '../components/api.js'
 import FileCard from '../components/FileCard.jsx'
+import Histogram from '../components/Histogram.jsx'
 import FileDetail from '../components/FileDetail.jsx'
 import SavedQueries from '../components/SavedQueries.jsx'
 import useGrading from '../components/useGrading.js'
@@ -84,6 +85,7 @@ const REFERENCE = [
   { label: 'Flags', items: ['light / dark / flat / bias', 'osc / mono', 'rejected / accepted', 'good_tracking / trailed', 'occluded', 'satellite', 'shadow', 'off_setpoint', 'seq_anomaly / seq_ok'] },
   { label: 'Functions', items: ['median', 'mean', 'std', 'mad', 'madstd', 'percentile(x, q)', 'min', 'max', 'abs', 'sqrt', 'isnan(x)', 'missing(x)', 'present(x)', 'contains(ra, dec)', 'angsep(ra, dec)', 'like(x, pat)', 'between(x, lo, hi)'] },
   { label: 'Operators', items: ['&&', '||', '!', '<', '>', '+  -  *  /', 'hfr not between 2 and 4', "date between '2026-05-01' and '2026-05-31'"] },
+  { label: 'Chart a value of the selected frames', items: ["select background from (object == 'M 31' && solved == 1)", 'select fwhm / median(fwhm) from (good_tracking)'] },
   { label: 'Patterns (% any run, _ one char)', items: ["path not like '%reject%'", "filename like 'M31_%'"] },
 ]
 
@@ -448,6 +450,8 @@ export default function SelectorPage() {
               Pick presets or write an expression, then run it to see which frames are approved.
             </EmptyState>
           )}
+
+          {result?.chart?.count > 0 && <Histogram chart={result.chart} stale={loading} />}
 
           {result && (
             <section className="card">

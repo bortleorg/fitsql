@@ -21,6 +21,9 @@ SQL-style sugar: `x between 2 and 3`, `x not between 2 and 3`, `path like '%x%'`
 `path not like '%x%'`. Datetime columns compare against ISO strings at the
 precision typed: `date == '2026-05-13'` matches that whole (UTC) day, and
 `date between '2026-05-01' and '2026-05-31 22:30'` is inclusive at both ends.
+
+`select background from (object == 'M 31')` selects the frames in brackets and names a
+number to chart for them (see split_select).
 """
 from __future__ import annotations
 
@@ -281,7 +284,33 @@ class _Evaluator:
                 return node.value   # for string-column comparisons, e.g. filter == 'h'
             raise ExpressionError("Only numeric/string constants allowed")
 
+        if isinstance(node, ast.Tuple):
+            raise ExpressionError("Only one value or condition is possible here, without commas")
+
         raise ExpressionError(f"Disallowed expression element: {type(node).__name__}")
+
+
+_SELECT = re.compile(r"\s*select\b(?P<value>.*?)(?:\bfrom\b(?P<condition>.*))?", re.IGNORECASE | re.DOTALL)
+
+
+def split_select(expression: str) -> tuple:
+    """`select VALUE from CONDITION` -> (VALUE, CONDITION); any other expression is all condition,
+    with None as value. Without `from`, or with nothing after it, every frame is selected."""
+    m = _SELECT.fullmatch(expression)
+    if not m:
+        return None, expression
+    value = m["value"].strip()
+    if not value:
+        raise ExpressionError("select needs a value to chart, e.g. select hfr from (filter == 'Ha')")
+    return value, (m["condition"] or "").strip()
+
+
+def values(expression: str, variables: dict, n: int, extra_funcs: dict = None) -> np.ndarray:
+    """A number for each of the n frames, e.g. for `background / median(background)`."""
+    out = np.asarray(_run(expression, variables, n, extra_funcs))
+    if out.dtype.kind not in "bif":
+        raise ExpressionError("select charts numbers, such as background or fwhm / hfr, not text or dates")
+    return out.astype(float)
 
 
 def evaluate(expression: str, variables: dict, n: int, extra_funcs: dict = None) -> np.ndarray:
@@ -290,6 +319,13 @@ def evaluate(expression: str, variables: dict, n: int, extra_funcs: dict = None)
     numpy array of length n. `extra_funcs` adds per-query callables (e.g. spatial
     predicates that close over the candidate frames). Returns a boolean mask.
     """
+    mask = np.asarray(_run(expression, variables, n, extra_funcs)).astype(bool)
+    if mask.shape != (n,):
+        raise ExpressionError("Expression did not produce a per-frame result")
+    return mask
+
+
+def _run(expression: str, variables: dict, n: int, extra_funcs: dict = None):
     expr = _preprocess(expression).strip()
     try:
         tree = ast.parse(f"({expr}\n)", mode="eval")      # in brackets it may span several lines
@@ -303,8 +339,4 @@ def evaluate(expression: str, variables: dict, n: int, extra_funcs: dict = None)
     # All-NaN columns (un-analyzed frames) make nanmedian/etc warn — harmless here.
     with warnings.catch_warnings(), np.errstate(invalid="ignore", divide="ignore"):
         warnings.simplefilter("ignore", RuntimeWarning)
-        result = ev.eval(tree)
-        mask = ev._as_array(result).astype(bool)
-    if mask.shape != (n,):
-        raise ExpressionError("Expression did not produce a per-frame result")
-    return mask
+        return ev._as_array(ev.eval(tree))
