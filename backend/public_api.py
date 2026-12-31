@@ -99,7 +99,9 @@ log10, isnan/missing/present, like(x,pat), between(x,lo,hi), contains(ra,dec),
 angsep(ra,dec)`. Operators: `&& || ! < <= > >= == != + - * / %`, `x [not] like '…'`,
 `x [not] between a and b`. Aggregates and the sequence variables are computed over the frames
 matching the other filters. Dates are UTC and compare at the precision written
-(`date == '2026-05-13'` is the whole day).
+(`date == '2026-05-13'` is the whole day), so `date between '2026-05-13 22:00' and '2026-05-14 03:30'`
+is a part of one night. The Selector page also accepts `select VALUE from (CONDITION) order by VALUE`
+to chart a value; here only the condition of such an expression counts.
 
 ## Pagination & sorting
 `page` (1-based) and `per_page` (≤ 500). Responses carry `total`, `pages` and ready-made

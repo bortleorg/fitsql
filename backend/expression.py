@@ -21,6 +21,10 @@ SQL-style sugar: `x between 2 and 3`, `x not between 2 and 3`, `path like '%x%'`
 `path not like '%x%'`. Datetime columns compare against ISO strings at the
 precision typed: `date == '2026-05-13'` matches that whole (UTC) day, and
 `date between '2026-05-01' and '2026-05-31 22:30'` is inclusive at both ends.
+
+`select background from (object == 'M 31')` selects the frames in brackets and names a
+number to chart for them. `order by date` (or any other value, with `desc` for the reverse)
+sorts the frames and charts along that value. See split_select.
 """
 from __future__ import annotations
 
@@ -28,6 +32,8 @@ import ast
 import re
 import operator
 import warnings
+from typing import NamedTuple, Optional
+
 import numpy as np
 
 
@@ -138,6 +144,7 @@ FUNCS = {
     "like": _like,
 }
 
+AGGREGATES = {"median", "mean", "avg", "std", "sigma", "min", "max", "sum", "count", "mad", "madstd", "percentile"}
 _TEXT_FUNCS = {"like", "between", "min", "max", "isnan", "missing", "present"}
 
 
@@ -281,7 +288,86 @@ class _Evaluator:
                 return node.value   # for string-column comparisons, e.g. filter == 'h'
             raise ExpressionError("Only numeric/string constants allowed")
 
+        if isinstance(node, ast.Tuple):
+            raise ExpressionError("Only one value or condition is possible here, without commas")
+
         raise ExpressionError(f"Disallowed expression element: {type(node).__name__}")
+
+
+_SELECT = re.compile(r"\s*select\b(?P<value>.*?)(?:\bfrom\b(?P<condition>.*))?", re.IGNORECASE | re.DOTALL)
+_ORDER = re.compile(r"\border\s+by\b(?P<by>.*?)(?P<direction>\b(?:asc|desc)\b)?\s*", re.IGNORECASE | re.DOTALL)
+
+
+class Parts(NamedTuple):
+    value: Optional[str]         # what to chart, None without `select`
+    condition: str               # which frames, "" for all
+    order: Optional[str]         # what to sort them by
+    descending: bool
+
+
+def split_select(expression: str) -> Parts:
+    """The parts of `[select VALUE from] CONDITION [order by VALUE [asc|desc]]`."""
+    # Text in quotes may contain these words: look for them with it blanked out
+    bare = re.sub(_STRING, lambda m: "'" * len(m[0]), expression)
+    order, descending = None, False
+    at = next(re.finditer(r"\border\s+by\b", bare, re.IGNORECASE), None)
+    if at:
+        m = _ORDER.fullmatch(bare, at.start())
+        order = expression[m.start("by"):m.end("by")].strip()
+        descending = (m["direction"] or "").lower() == "desc"
+        if not order:
+            raise ExpressionError("order by needs a value, e.g. order by date")
+        expression, bare = expression[:at.start()], bare[:at.start()]
+    m = _SELECT.fullmatch(bare)
+    if not m:
+        return Parts(None, expression.strip(), order, descending)
+    value = expression[m.start("value"):m.end("value")].strip()
+    if not value:
+        raise ExpressionError("select needs a value to chart, e.g. select hfr from (filter == 'Ha')")
+    condition = expression[m.start("condition"):m.end("condition")].strip() if m["condition"] else ""
+    return Parts(value, condition, order, descending)
+
+
+def cutoff_term(value: str):
+    """How to write `value` before a comparison, in brackets where needed. None with an aggregate
+    in it: in the condition its median would be that of other frames than those charted."""
+    tree = _parse(value.lower())
+    if any(isinstance(node, ast.Name) and node.id in AGGREGATES for node in ast.walk(tree)):
+        return None
+    return value if isinstance(tree.body, (ast.Name, ast.BinOp, ast.Call, ast.Constant)) else f"({value})"
+
+
+def narrowing(parts: Parts) -> list:
+    """What to put before and after a further clause to add it to the condition."""
+    inner = parts.condition
+    if inner.startswith("("):
+        depth, bare = 0, re.sub(_STRING, lambda m: "'" * len(m[0]), inner)
+        for i, c in enumerate(bare):
+            depth += (c == "(") - (c == ")")
+            if not depth:
+                break
+        if i == len(inner) - 1:
+            inner = inner[1:-1].strip()
+    if inner:
+        root = _parse(inner.lower().replace("\\", "/")).body
+        either = isinstance(root, ast.IfExp) or isinstance(root, ast.BoolOp) and isinstance(root.op, ast.Or)
+        inner = f"({inner}) && " if either else f"{inner} && "
+    order = f" order by {parts.order}{' desc' if parts.descending else ''}" if parts.order else ""
+    return [f"select {parts.value} from ({inner}", f"){order}"]
+
+
+def column(expression: str, variables: dict, n: int, extra_funcs: dict = None) -> np.ndarray:
+    """Whatever `expression` is for each of the n frames: numbers, text or datetimes."""
+    out = np.asarray(_run(expression, variables, n, extra_funcs))
+    return out.astype(float) if out.dtype.kind in "bi" else out
+
+
+def values(expression: str, variables: dict, n: int, extra_funcs: dict = None) -> np.ndarray:
+    """A number for each of the n frames, e.g. for `background / median(background)`."""
+    out = column(expression, variables, n, extra_funcs)
+    if out.dtype.kind != "f":
+        raise ExpressionError("select charts numbers, such as background or fwhm / hfr, not text or dates")
+    return out
 
 
 def evaluate(expression: str, variables: dict, n: int, extra_funcs: dict = None) -> np.ndarray:
@@ -290,12 +376,22 @@ def evaluate(expression: str, variables: dict, n: int, extra_funcs: dict = None)
     numpy array of length n. `extra_funcs` adds per-query callables (e.g. spatial
     predicates that close over the candidate frames). Returns a boolean mask.
     """
+    mask = np.asarray(_run(expression, variables, n, extra_funcs)).astype(bool)
+    if mask.shape != (n,):
+        raise ExpressionError("Expression did not produce a per-frame result")
+    return mask
+
+
+def _parse(expression: str):
     expr = _preprocess(expression).strip()
     try:
-        tree = ast.parse(f"({expr}\n)", mode="eval")      # in brackets it may span several lines
+        return ast.parse(f"({expr}\n)", mode="eval")      # in brackets it may span several lines
     except SyntaxError as e:
         raise ExpressionError(f"Syntax error: {e.msg.split('. Perhaps')[0]}")       # guesses about Python
 
+
+def _run(expression: str, variables: dict, n: int, extra_funcs: dict = None):
+    tree = _parse(expression)
     funcs = dict(FUNCS)
     if extra_funcs:
         funcs.update(extra_funcs)
@@ -303,8 +399,4 @@ def evaluate(expression: str, variables: dict, n: int, extra_funcs: dict = None)
     # All-NaN columns (un-analyzed frames) make nanmedian/etc warn — harmless here.
     with warnings.catch_warnings(), np.errstate(invalid="ignore", divide="ignore"):
         warnings.simplefilter("ignore", RuntimeWarning)
-        result = ev.eval(tree)
-        mask = ev._as_array(result).astype(bool)
-    if mask.shape != (n,):
-        raise ExpressionError("Expression did not produce a per-frame result")
-    return mask
+        return ev._as_array(ev.eval(tree))

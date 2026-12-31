@@ -23,6 +23,7 @@ import scanner
 import expression as expr_engine
 import sequence as seq_engine
 import jobqueue
+import charts
 import login
 import mcp_server
 import version
@@ -1106,13 +1107,74 @@ class _Variables:
         return np.fmax(self["fov_w"], self["fov_h"])
 
 
-def _evaluate_candidates(candidates, expression: str, unmeasured=None):
+class _Picked:
+    """The variables of some of the candidates: medians are theirs, but the comparison of a frame
+    with its session still rests on all candidates, as in the condition that picked them."""
+
+    def __init__(self, variables, mask):
+        self.variables, self.mask = variables, mask
+
+    def __contains__(self, name):
+        return name in self.variables
+
+    def __getitem__(self, name):
+        return self.variables[name][self.mask]
+
+
+def _fold(expression: str) -> str:
+    # Lowercase like the text variables. Backslashes only appear in path patterns; "/" matches `path`
+    return expression.lower().replace("\\", "/")
+
+
+def _evaluate_candidates(candidates, expression: str, unmeasured=None, variables=None):
     """Return boolean approved mask for the candidate list. Empty expr => all True.
-    `unmeasured` (a dict) receives the metrics used that some candidates lack."""
+    `unmeasured` (a dict) receives the metrics used that some candidates lack.
+    `variables` of the candidates can be given to use them again afterwards."""
     n = len(candidates)
+    expression = expr_engine.split_select(expression).condition
     if not expression.strip():
         return np.ones(n, dtype=bool)
-    variables = _Variables(candidates)
+    if variables is None:
+        variables = _Variables(candidates)
+    mask = expr_engine.evaluate(_fold(expression), variables, n, extra_funcs=_sky_functions(variables))
+    if unmeasured is not None:
+        unmeasured |= variables.unmeasured()
+    return mask
+
+
+def _sort_and_chart(variables, mask, expression: str):
+    """(indexes of the approved frames in the order asked for, what to chart of them or None)."""
+    parts = expr_engine.split_select(expression)
+    picked, n = _Picked(variables, mask), int(mask.sum())
+    functions = _sky_functions(picked)
+    order, x = np.arange(n), None
+    if parts.order:
+        x = expr_engine.column(_fold(parts.order), picked, n, extra_funcs=functions)
+        known = x != "" if x.dtype.kind in "OU" else ~np.isnan(x) if x.dtype.kind == "f" else ~np.isnat(x)
+        order = np.flatnonzero(known)[np.argsort(x[known], kind="stable")]
+        if parts.descending:
+            order = order[::-1]
+        order = np.r_[order, np.flatnonzero(~known)]                # frames without the value come last
+    chart = None
+    if parts.value:
+        values = expr_engine.values(_fold(parts.value), picked, n, extra_funcs=functions)
+        if x is None:
+            chart = charts.histogram(values)
+        elif x.dtype.kind in "OU":
+            raise expr_engine.ExpressionError("a chart needs a number or a date after order by, such as date or altitude")
+        else:
+            chart = charts.series(values[order], x[order], parts.descending, config.SEQ_GAP_HOURS)
+        # For the page to add a cutoff to the condition, or to chart the same frames differently
+        chart = {"value": parts.value, "order": parts.order, **chart,
+                 "term": expr_engine.cutoff_term(parts.value),
+                 "order_term": expr_engine.cutoff_term(parts.order) if parts.order else None,
+                 "narrow": expr_engine.narrowing(parts),
+                 "select": f"select {parts.value}" + (f" from {parts.condition}" if parts.condition else "")}
+    return np.flatnonzero(mask)[order].tolist(), chart
+
+
+def _sky_functions(variables) -> dict:
+    """angsep() and contains() for the frames `variables` describes."""
 
     def _angsep(ra0, dec0):
         # Haversine angular separation (deg) from each frame center to (ra0, dec0)
@@ -1132,12 +1194,7 @@ def _evaluate_candidates(candidates, expression: str, unmeasured=None):
         y = -dra * np.sin(rot) + ddec * np.cos(rot)
         return (np.abs(x) <= variables["fov_w"] / 2.0) & (np.abs(y) <= variables["fov_h"] / 2.0)
 
-    extra = {"angsep": _angsep, "contains": _contains}
-    # Backslashes only appear in path patterns; fold them to "/" to match `path` above
-    mask = expr_engine.evaluate(expression.lower().replace("\\", "/"), variables, n, extra_funcs=extra)
-    if unmeasured is not None:
-        unmeasured |= variables.unmeasured()
-    return mask
+    return {"angsep": _angsep, "contains": _contains}
 
 
 def _facets(approved):
@@ -1182,11 +1239,12 @@ def run_query(body: QueryRequest, db: Session = Depends(get_db)):
     candidates = _candidate_query(db, body).all()
     total = len(candidates)
     try:
-        mask = _evaluate_candidates(candidates, body.expression)
+        variables = _Variables(candidates)
+        mask = _evaluate_candidates(candidates, body.expression, variables=variables)
+        approved_idx, chart = _sort_and_chart(variables, mask, body.expression)
     except expr_engine.ExpressionError as e:
         raise HTTPException(status_code=400, detail=f"Expression error: {e}")
 
-    approved_idx = [i for i, ok in enumerate(mask) if ok]
     approved_count = len(approved_idx)
     approved = [candidates[i] for i in approved_idx]
 
@@ -1205,6 +1263,7 @@ def run_query(body: QueryRequest, db: Session = Depends(get_db)):
         "rejected": total - approved_count,
         "stats": _stats_summary(candidates),
         "facets": _facets(approved),
+        "chart": chart,
         "items": items,
         "page": body.page,
         "pages": max(1, math.ceil(approved_count / body.per_page)),

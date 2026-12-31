@@ -4,6 +4,16 @@ A database and query language for astrophotography FITS files. Index your FITS a
 
 Formats: FITS (`.fit`, `.fits`, `.fts`) and XISF (`.xisf`, from PixInsight or N.I.N.A. — uncompressed, zlib, LZ4/LZ4HC or zstd, with or without byte shuffling). Raw one-shot-colour frames (a `BAYERPAT` header) are measured on 2×2 superpixels and reported in sensor pixels.
 
+The Selector approves frames with an expression, and can chart a number of the approved ones to help you find a cutoff:
+
+```
+filter == 'Ha' && good_tracking && HFR < median(HFR) + 2*mad(HFR)
+select background from (object == 'M 31' && filter == 'Ha' && good_tracking)
+select background from (object == 'M 31' && date between '2026-05-13 22:00' and '2026-05-14 03:30') order by date
+```
+
+The first `select` shows a histogram, the second the value over time (UTC). `order by` takes any other value too, such as `altitude` or `hfr desc`, and also sorts the frames listed. Click in a chart to add a cutoff there to the expression, or drag across it to keep a time range.
+
 ## Stack
 
 - **Backend**: Python FastAPI + SQLAlchemy (SQLite) + astropy
